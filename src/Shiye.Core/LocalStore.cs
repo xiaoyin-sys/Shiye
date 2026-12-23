@@ -1,0 +1,237 @@
+using Microsoft.Data.Sqlite;
+
+namespace Shiye.Core;
+
+public record Board(string Id, string Name);
+public record AppEntry(string Id, string BoardId, string Name, string Icon, string Url);
+
+public sealed partial class LocalStore : IDisposable
+{
+    private readonly SqliteConnection _db;
+    private readonly Lock _gate = new();
+    private bool _authenticated;
+
+    static LocalStore() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
+
+    public LocalStore(string directory)
+    {
+        var folder = Directory.CreateDirectory(directory);
+        _db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(folder.FullName, "shiye.db"),
+            ForeignKeys = true,
+            Pooling = false
+        }.ToString());
+
+        try
+        {
+            _db.Open();
+            using var schema = Command("""
+                PRAGMA secure_delete = ON;
+                CREATE TABLE IF NOT EXISTS boards (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    name TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS apps (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    icon TEXT NOT NULL,
+                    url TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS apps_by_board ON apps(board_id);
+                CREATE TABLE IF NOT EXISTS account (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    username TEXT NOT NULL,
+                    salt BLOB NOT NULL,
+                    rounds INTEGER NOT NULL,
+                    password_hash BLOB NOT NULL,
+                    session_blob BLOB,
+                    session_hash BLOB,
+                    browser TEXT NOT NULL DEFAULT 'chrome' CHECK (browser IN ('chrome', 'edge')),
+                    last_board_id TEXT REFERENCES boards(id) ON DELETE SET NULL
+                );
+                """);
+            schema.ExecuteNonQuery();
+        }
+        catch
+        {
+            _db.Dispose();
+            throw;
+        }
+    }
+
+    public string Browser
+    {
+        get => ReadSetting("SELECT browser FROM account") ?? "chrome";
+        set
+        {
+            if (value is not ("chrome" or "edge"))
+                throw new ArgumentException("请选择 Chrome 或 Edge 浏览器。");
+            Change("UPDATE account SET browser = $browser", ("$browser", value));
+        }
+    }
+
+    public string? LastBoardId
+    {
+        get => ReadSetting("SELECT last_board_id FROM account");
+        set => Change("UPDATE account SET last_board_id = $id", ("$id", value));
+    }
+
+    public IReadOnlyList<Board> GetBoards() =>
+        ReadRows("SELECT id, name FROM boards ORDER BY rowid",
+            row => new Board(row.GetString(0), row.GetString(1)));
+
+    public Board AddBoard(string name)
+    {
+        var board = new Board(Guid.NewGuid().ToString("N"), Clean(name, "工作台名称", 24));
+        Change("INSERT INTO boards(id, name) VALUES ($id, $name)", ("$id", board.Id), ("$name", board.Name));
+        return board;
+    }
+
+    public void RenameBoard(string id, string name) =>
+        Change("UPDATE boards SET name = $name WHERE id = $id",
+            ("$name", Clean(name, "工作台名称", 24)), ("$id", id));
+
+    public void DeleteBoard(string id) =>
+        Change("DELETE FROM boards WHERE id = $id", ("$id", id));
+
+    public IReadOnlyList<AppEntry> GetApps(string boardId) =>
+        ReadRows("SELECT id, board_id, name, icon, url FROM apps WHERE board_id = $board ORDER BY rowid",
+            row => new AppEntry(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4)),
+            ("$board", boardId));
+
+    public AppEntry AddApp(string boardId, string name, string icon, string url)
+    {
+        var app = new AppEntry(Guid.NewGuid().ToString("N"), boardId, Clean(name, "应用名称", 40),
+            CheckIcon(icon), CheckUrl(url));
+        Change("""
+            INSERT INTO apps(id, board_id, name, icon, url)
+            VALUES ($id, $board, $name, $icon, $url)
+            """, ("$id", app.Id), ("$board", app.BoardId), ("$name", app.Name), ("$icon", app.Icon), ("$url", app.Url));
+        return app;
+    }
+
+    public void UpdateApp(string id, string name, string icon, string url) =>
+        SaveApp(id, null, name, icon, url);
+
+    public void UpdateApp(string id, string boardId, string name, string icon, string url)
+    {
+        if (string.IsNullOrWhiteSpace(boardId))
+            throw new ArgumentException("请选择应用所属的工作台。");
+        SaveApp(id, boardId, name, icon, url);
+    }
+
+    // A single update preserves the app ID and lets SQLite reject a deleted destination atomically.
+    private void SaveApp(string id, string? boardId, string name, string icon, string url) =>
+        Change("""
+            UPDATE apps SET board_id = COALESCE($board, board_id), name = $name, icon = $icon, url = $url
+            WHERE id = $id
+            """, ("$board", boardId), ("$name", Clean(name, "应用名称", 40)), ("$icon", CheckIcon(icon)),
+            ("$url", CheckUrl(url)), ("$id", id));
+
+    public void DeleteApp(string id) =>
+        Change("DELETE FROM apps WHERE id = $id", ("$id", id));
+
+    private static string Clean(string? value, string field, int limit)
+    {
+        value = value?.Trim();
+        if (string.IsNullOrEmpty(value) || value.Length > limit || value.Any(char.IsControl))
+            throw new ArgumentException($"{field}请填写 1 至 {limit} 个字符，不能包含控制字符。");
+        return value;
+    }
+
+    private static string CheckIcon(string? value)
+    {
+        value = value?.Trim();
+        if (value == null || !value.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return Clean(value, "图标", 32);
+        if (!AppIcon.TryDecode(value, out _))
+            throw new ArgumentException("本地图标无效，请重新选择图片。");
+        return value;
+    }
+
+    private static string CheckUrl(string? value)
+    {
+        value = value?.Trim();
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("https" or "http") || uri.Host.Length == 0
+            || value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '\\' or '"')
+            || !value.StartsWith(uri.Scheme + "://", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("请输入完整的 http:// 或 https:// 链接，不能含有空格。");
+
+        // Uri.UserInfo 不能区分空的用户信息（http://@host）与无用户信息。
+        var authority = value.AsSpan(uri.Scheme.Length + 3);
+        var end = authority.IndexOfAny('/', '?', '#');
+        if (authority[..(end < 0 ? authority.Length : end)].Contains('@'))
+            throw new ArgumentException("链接中不能包含账号或密码。");
+        return value;
+    }
+
+    private SqliteCommand Command(string sql, params (string Name, object? Value)[] parameters)
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var (name, value) in parameters)
+            cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return cmd;
+    }
+
+    private void RequireLogin()
+    {
+        if (!_authenticated)
+            throw new InvalidOperationException("请先登录工作台。");
+    }
+
+    private string? ReadSetting(string sql)
+    {
+        lock (_gate)
+        {
+            RequireLogin();
+            using var cmd = Command(sql);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    private IReadOnlyList<T> ReadRows<T>(string sql, Func<SqliteDataReader, T> map,
+        params (string Name, object? Value)[] parameters)
+    {
+        lock (_gate)
+        {
+            RequireLogin();
+            using var cmd = Command(sql, parameters);
+            using var rows = cmd.ExecuteReader();
+            var result = new List<T>();
+            while (rows.Read())
+                result.Add(map(rows));
+            return result;
+        }
+    }
+
+    private void Change(string sql, params (string Name, object? Value)[] parameters)
+    {
+        lock (_gate)
+        {
+            RequireLogin();
+            using var cmd = Command(sql, parameters);
+            try
+            {
+                if (cmd.ExecuteNonQuery() == 0)
+                    throw new InvalidOperationException("工作台或应用已不存在，请刷新后再试。");
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+            {
+                throw new InvalidOperationException("无法保存，请确认所选工作台仍然存在。", ex);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _authenticated = false;
+            _db.Dispose();
+        }
+    }
+}

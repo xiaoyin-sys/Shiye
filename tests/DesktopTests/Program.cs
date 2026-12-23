@@ -1,0 +1,288 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Shiye;
+using Shiye.Browser;
+using Shiye.Core;
+
+static class Program
+{
+    static readonly string folder = Path.Combine(Path.GetTempPath(), "Shiye-UI-" + Guid.NewGuid().ToString("N"));
+    static readonly string output = Path.Combine(Environment.CurrentDirectory, "artifacts", "screens");
+    static MainWindow win = null!;
+    static LocalStore store = null!;
+    static string? pickedImage;
+    static int checks;
+
+    [STAThread]
+    static int Main()
+    {
+        // Load the real theme without invoking App.OnStartup, which would start a second
+        // client with the user's profile and claim the native messaging registration.
+        var app = new Application
+        {
+            Resources = new ResourceDictionary { Source = new Uri("pack://application:,,,/Shiye;component/Theme.xaml") },
+            ShutdownMode = ShutdownMode.OnExplicitShutdown
+        };
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        Directory.CreateDirectory(output);
+        try
+        {
+            Show();
+            Snap("account");
+            Set("用户名", "小林");
+            Set("密码", "TestOnly-123");
+            Set("确认密码", "TestOnly-123");
+            All<CheckBox>().Single().IsChecked = true;
+            Click("创建账号并进入");
+            Wait(() => Find<TextBox>("工作台名称") != null);
+            Snap("first-board");
+            Set("工作台名称", "日常办公");
+            Click("创建工作台");
+            Check(store.GetBoards().Count == 1);
+            Snap("empty");
+            Click("新增应用");
+            var singleBoard = All<ComboBox>(win, includeDisabled: true).Single();
+            Check(!singleBoard.IsEnabled && All<TextBlock>(singleBoard, includeDisabled: true).Any(t => t.Text == "日常办公"));
+            Set("应用名称", "报销系统");
+            Set("应用链接", "https://finance.example.com");
+            Click("财务图标");
+            Snap("add");
+            Click("添加应用");
+            var board = store.GetBoards().Single();
+            Check(store.GetApps(board.Id).Single().Icon == "money");
+            Click("编辑 报销系统");
+            Set("应用名称", "费用报销");
+            Click("保存修改");
+            Check(store.GetApps(board.Id).Single().Name == "费用报销");
+            Click("新建工作台");
+            Set("工作台名称", "研发协作");
+            Click("创建");
+            Check(store.GetBoards().Count == 2);
+            Check(Find<Button>("打开 费用报销") == null);
+            Click("日常办公");
+            CheckBoardAndIconEdits(board);
+            Click("浏览器设置");
+            Click("Edge");
+            Snap("settings");
+            Click("保存设置");
+            if (Find<Button>("保存设置") != null) Click("取消");
+            var sample = new (string name, string icon, string host)[]{
+                ("办公门户","briefcase","oa"), ("数据看板","chart","data"), ("团队知识库","doc","wiki"),
+                ("会议日历","calendar","calendar"), ("代码仓库","code","git"), ("客户管理","users","crm"),
+                ("企业邮箱","mail","mail"), ("项目进度","check","projects"), ("云端文件","cloud","drive")
+            };
+            foreach (var a in sample) store.AddApp(board.Id, a.name, a.icon, "https://" + a.host + ".example.com");
+            store.AddBoard("数据分析");
+            store.AddBoard("个人工具");
+            Click("日常办公");
+            Wait(() => !((FrameworkElement)win.FindName("Notice")).IsVisible, 5500);
+            Snap("home");
+            Set("搜索应用", "报销");
+            Check(Find<Button>("打开 办公门户") == null);
+            Click("清空搜索");
+            Check(Find<Button>("打开 办公门户") != null);
+            win.Width = win.MinWidth; win.Height = win.MinHeight; Flush();
+            Snap("compact");
+            Click("编辑 办公门户");
+            Snap("compact-edit");
+            var save = Find<Button>("保存修改")!;
+            Check(save.TranslatePoint(new Point(0, save.ActualHeight), win).Y <= win.ActualHeight);
+            Click("删除"); Click("确认删除");
+            Check(store.GetApps(board.Id).Count == 9);
+            win.Close(); Flush();
+            Show();
+            Check(Find<Button>("打开 费用报销") != null);
+            Click("退出登录");
+            Click("退出登录");
+            Check(Find<PasswordBox>("密码") != null);
+            win.Close(); Flush();
+            Show();
+            Check(Find<PasswordBox>("密码") != null);
+            Snap("login");
+            Set("密码", "TestOnly-123");
+            Click("登 录");
+            Wait(() => Find<Button>("打开 费用报销") != null);
+            Console.WriteLine($"Desktop smoke test passed with {checks} assertions");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.ToString());
+            if (win != null && win.IsLoaded) Snap("error");
+            return 1;
+        }
+        finally
+        {
+            if (win != null && win.IsLoaded) win.Close();
+            store?.Dispose();
+            if (Directory.Exists(folder) && Path.GetFileName(folder).StartsWith("Shiye-UI-") &&
+                Path.GetDirectoryName(folder) == Path.TrimEndingDirectorySeparator(Path.GetTempPath()))
+                Directory.Delete(folder, true);
+            app.Shutdown();
+        }
+    }
+    static void Show()
+    {
+        store = new LocalStore(folder);
+        win = new MainWindow(store, new BrowserService(), preview: true, chooseIcon: () => pickedImage)
+        { WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false, ShowActivated = false, Left = -5000, Top = -4000 };
+        win.Show(); win.Width = 1120; win.Height = 735; Flush();
+    }
+    static void CheckBoardAndIconEdits(Board board)
+    {
+        var original = store.GetApps(board.Id).Single();
+        var other = store.GetBoards().Single(b => b.Id != board.Id);
+        Click("重命名");
+        Set("工作台名称", "  ");
+        Click("保存");
+        Check(store.GetBoards().Contains(board));
+        Set("工作台名称", "日常事务");
+        Snap("rename");
+        Click("保存");
+        Check(Find<Button>("日常事务") != null && store.GetApps(board.Id).Single() == original);
+        var rename = (MenuItem)Find<Button>("日常事务")!.ContextMenu.Items[0];
+        rename.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Flush();
+        Set("工作台名称", board.Name);
+        Click("保存");
+        Check(store.GetBoards().Contains(board));
+
+        Click("编辑 费用报销");
+        var destination = Find<ComboBox>("所属工作台")!;
+        Check(Equals(destination.SelectedValue, board.Id) && All<TextBlock>(destination).Any(t => t.Text == board.Name));
+        var dropdown = All<ToggleButton>(destination).Single();
+        dropdown.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        Flush();
+        Check(destination.IsDropDownOpen && destination.ItemContainerGenerator.ContainerFromItem(other) is ComboBoxItem item
+            && All<TextBlock>(item).Any(t => t.Text == other.Name));
+        destination.IsDropDownOpen = false;
+        destination.SelectedValue = other.Id;
+        Click("取消");
+        Check(store.GetApps(board.Id).Single() == original && store.GetApps(other.Id).Count == 0);
+        Click("编辑 费用报销");
+        destination = Find<ComboBox>("所属工作台")!;
+        destination.SelectedValue = other.Id;
+        Flush();
+        Check(All<TextBlock>(destination).Any(t => t.Text == other.Name));
+        pickedImage = Path.Combine(folder, "图标.png");
+        File.WriteAllText(pickedImage, "not an image");
+        Click("选择本地图片");
+        Check(Find<Button>("选择本地图片") != null && All<TextBlock>().Any(t => t.Text.Contains("图片损坏")));
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "extension", "icons", "128.png"), pickedImage, true);
+        Click("选择本地图片");
+        Check(Find<Button>("更换本地图片") != null && HasCustomIcon());
+        File.Delete(pickedImage);
+        pickedImage = null;
+        Click("更换本地图片");
+        Check(HasCustomIcon());
+        Snap("move");
+        Set("应用链接", "invalid");
+        Click("保存并移动");
+        Check(store.GetApps(board.Id).Single() == original && store.GetApps(other.Id).Count == 0);
+        Set("应用链接", original.Url);
+        Click("保存并移动");
+        var moved = store.GetApps(other.Id).Single();
+        Check(store.GetApps(board.Id).Count == 0 && store.LastBoardId == other.Id);
+        Check(moved == (original with { BoardId = other.Id, Icon = moved.Icon }));
+        Check(AppIcon.TryDecode(moved.Icon, out _) && HasCustomIcon());
+        win.Close(); Flush(); Show();
+        Check(store.LastBoardId == other.Id && store.GetApps(other.Id).Single() == moved && HasCustomIcon());
+        Click("编辑 费用报销");
+        Check(HasCustomIcon());
+        Find<ComboBox>("所属工作台")!.SelectedValue = board.Id;
+        Click("保存并移动");
+        Check(store.GetApps(board.Id).Single().Icon == moved.Icon && store.GetApps(other.Id).Count == 0);
+        Click("编辑 费用报销");
+        Click("财务图标");
+        Click("保存修改");
+        Check(store.GetApps(board.Id).Single() == original && !HasCustomIcon());
+        CheckImageFormats(other);
+        Click(board.Name);
+    }
+
+    static bool HasCustomIcon() => All<Border>().Any(b => b.Background is ImageBrush);
+
+    static void CheckImageFormats(Board other)
+    {
+        Click("新增应用");
+        Set("应用名称", "本地图标测试");
+        Set("应用链接", "https://test.example.com");
+        Find<ComboBox>("所属工作台")!.SelectedValue = other.Id;
+        pickedImage = Path.GetFullPath(Path.Combine("src", "Shiye", "Assets", "Shiye.ico"));
+        Click("选择本地图片");
+        Check(HasCustomIcon());
+        var pixels = BitmapSource.Create(512, 256, 96, 96, PixelFormats.Bgr24, null, new byte[512 * 256 * 3], 512 * 3);
+        foreach (var encoder in new BitmapEncoder[] { new BmpBitmapEncoder(), new GifBitmapEncoder(),
+            new JpegBitmapEncoder(), new PngBitmapEncoder() })
+        {
+            pickedImage = Path.Combine(folder, "test." + encoder.CodecInfo.FileExtensions.Split(',')[0].TrimStart('.'));
+            encoder.Frames.Add(BitmapFrame.Create(pixels));
+            using (var stream = File.Create(pickedImage)) encoder.Save(stream);
+            Click("更换本地图片");
+            var icon = All<Border>().Select(b => b.Background).OfType<ImageBrush>().Single();
+            Check(icon.ImageSource is BitmapSource { PixelWidth: 192, PixelHeight: 96 });
+            File.Delete(pickedImage);
+        }
+        using (var large = File.Create(pickedImage)) large.SetLength(10 * 1024 * 1024 + 1);
+        Click("更换本地图片");
+        Check(All<TextBlock>().Any(t => t.Text.Contains("不超过 10 MB")) && HasCustomIcon());
+        pickedImage = null;
+        Click("添加应用");
+        Check(store.GetApps(other.Id).Single().Icon.StartsWith(AppIcon.PngPrefix) && HasCustomIcon());
+        Click("编辑 本地图标测试");
+        Click("删除"); Click("确认删除");
+    }
+    static void Check(bool condition)
+    {
+        checks++;
+        if (!condition) throw new Exception("Check " + checks + " failed");
+    }
+    static void Flush()
+    {
+        win.UpdateLayout();
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+    }
+    static void Wait(Func<bool> condition, int ms = 4000)
+    {
+        var now = Stopwatch.StartNew();
+        while (!condition() && now.ElapsedMilliseconds < ms) { Thread.Sleep(30); Flush(); }
+        Check(condition());
+    }
+    static IEnumerable<T> All<T>(DependencyObject? root = null, bool includeDisabled = false) where T : FrameworkElement
+    {
+        root ??= win;
+        if (root is T item && item.IsVisible && (includeDisabled || item.IsEnabled)) yield return item;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var v in All<T>(VisualTreeHelper.GetChild(root, i), includeDisabled)) yield return v;
+    }
+    static T? Find<T>(string name) where T : FrameworkElement => All<T>().FirstOrDefault(
+        e => AutomationProperties.GetName(e) == name || (e is Button b && b.Content as string == name));
+    static void Click(string name)
+    {
+        var b = Find<Button>(name) ?? throw new Exception("Missing button: " + name);
+        b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Flush();
+    }
+    static void Set(string name, string value)
+    {
+        if (Find<TextBox>(name) is { } text) text.Text = value;
+        else if (Find<PasswordBox>(name) is { } pass) pass.Password = value;
+        else throw new Exception("Missing field: " + name);
+        Flush();
+    }
+    static void Snap(string name)
+    {
+        Flush();
+        var root = (FrameworkElement)win.FindName("Shell");
+        var image = new RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        image.Render(root);
+        var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(image));
+        using var file = File.Create(Path.Combine(output, name + ".png")); enc.Save(file);
+    }
+}
+

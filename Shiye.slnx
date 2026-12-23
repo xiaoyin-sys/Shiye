@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Shiye.Bridge/Shiye.Bridge.csproj" />
+    <Project Path="src/Shiye.Browser/Shiye.Browser.csproj" />
+    <Project Path="src/Shiye.Core/Shiye.Core.csproj" />
+    <Project Path="src/Shiye/Shiye.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BrowserTests/BrowserTests.csproj" />
+    <Project Path="tests/CoreTests/CoreTests.csproj" />
+    <Project Path="tests/DesktopTests/DesktopTests.csproj" />
+    <Project Path="tests/NativeSmoke/NativeSmoke.csproj" />
+  </Folder>
+</Solution>

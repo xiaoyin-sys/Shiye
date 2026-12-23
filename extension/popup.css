@@ -1,0 +1,46 @@
+:root {
+  font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: #22213b;
+  background: #fff;
+  --accent: #5546df;
+}
+body { width: 292px; margin: 0; padding: 20px; }
+header, h2, button { display: flex; align-items: center; gap: 9px; }
+h1, h2 { margin: 0; }
+h1 { font-size: 19px; letter-spacing: 1px; }
+#browser { margin-left: auto; color: #696980; font-size: 13px; }
+main {
+  background: #f6f6fb;
+  border-radius: 14px;
+  padding: 16px;
+  margin: 18px 0 14px;
+}
+h2 { font-size: 15px; }
+h2::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-left: 3px;
+  background: var(--light, var(--accent));
+  box-shadow: 0 0 0 4px var(--ring, #e4e0ff);
+}
+[data-state="connected"] { --light: #15976e; --ring: #d6efe6; }
+[data-state="waiting"], [data-state="retrying"] { --light: #dc8110; --ring: #ffebce; }
+[data-state="offline"] { --light: #d34759; --ring: #fce1e6; }
+p { margin: 8px 0 0; color: #5c5d73; font-size: 13px; line-height: 1.7; }
+button {
+  border: none;
+  width: 100%;
+  padding: 9px;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--accent);
+  color: white;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+button:hover:enabled { background: #4739c7; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button:disabled { opacity: .65; cursor: progress; }

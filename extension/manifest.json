@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "拾页 · 工作台助手",
+  "description": "连接拾页 Windows 客户端，打开工作应用，再次点击时切回原标签页。",
+  "version": "1.0.0",
+  "minimum_chrome_version": "105",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuKgMCm62MpKMwrKnMUYr7UT3VfPI9Kjg76mp91/+BVFqrFWk7r81tlxzu7frJK3CvEbXawiG+8HefZaRRwa9Exg1toDP/sKFtpFp88OWkENrp5PV+Z88GwQFX9eHGxIzmfKmGOERDq6cBzP+ekzw3kRizHmyGhKJp3nFGK4mNUVQYcmliMLUmaFt6V0n8R8MtNsVG+TIYpXVJ5KpHXTv7070aeaJckWW/JUkCdA+cxTxfURRogfWvxgNuE4SxZhsSVK5pbQIDJywLQF63407ndw5nMrp32TDBXGUHDcn7QAWsOsyC4kTsdKsyBZ0ieVTlPIW5n/CuowZlXh3LDJJqQIDAQAB",
+  "permissions": ["nativeMessaging", "storage"],
+  "incognito": "not_allowed",
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "拾页 · 连接状态",
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  }
+}

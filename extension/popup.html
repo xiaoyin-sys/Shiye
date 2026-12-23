@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>拾页 · 连接状态</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <header>
+    <img src="icons/128.png" width="32" height="32" alt="">
+    <h1>拾页</h1>
+    <span id="browser"></span>
+  </header>
+  <main role="status" aria-live="polite" aria-atomic="true">
+    <h2 id="title">正在连接…</h2>
+    <p id="hint">正在尝试连接本机的拾页客户端。</p>
+  </main>
+  <button id="retry" type="button" disabled>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 4v6h-6M21 10a9 9 0 1 0-2.1 8.1"/>
+    </svg>
+    重新连接
+  </button>
+</body>
+</html>
