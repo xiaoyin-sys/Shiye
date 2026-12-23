@@ -15,6 +15,7 @@ public partial class MainWindow
     {
         pageAction = null;
         Dismiss();
+        SyncHotkeys(signedIn: true);
         var list = store.GetBoards();
         string? selected = current ?? store.LastBoardId;
         board = list.FirstOrDefault(b => b.Id == selected) ?? list.FirstOrDefault();
@@ -42,13 +43,18 @@ public partial class MainWindow
         Docked(title, Dock.Top);
 
         var footer = new StackPanel();
-        var settings = Columns(26, -1, 0);
-        Symbol("\xE713", 17).Cell(settings, 0);
-        Text("浏览器设置", 14, Muted).Gap(8).Cell(settings, 1);
-        Symbol("\xE76C", 11, Subtle).Cell(settings, 2);
-        var settingsBtn = Ui.Button(settings, () => Settings()).Label("浏览器设置").Place(footer);
-        settingsBtn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        settingsBtn.Height = 42; settingsBtn.Padding = new(8, 0, 12, 0);
+        void Setting(string glyph, string caption, Action action)
+        {
+            var settings = Columns(26, -1, 0);
+            Symbol(glyph, 17).Cell(settings, 0);
+            Text(caption, 14, Muted).Gap(8).Cell(settings, 1);
+            Symbol("\xE76C", 11, Subtle).Cell(settings, 2);
+            var button = Ui.Button(settings, action).Label(caption).Place(footer);
+            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.Height = 38; button.Padding = new(8, 0, 12, 0);
+        }
+        Setting("\xE765", "快捷键设置", () => ShortcutSettings());
+        Setting("\xE713", "浏览器设置", () => Settings());
         var info = Columns(26, -1).Gap(12, 4, 6, 18).Place(footer);
         var dot = Box(null, "#C4CAD8", 5).Cell(info, 0);
         dot.Width = dot.Height = 7; dot.VerticalAlignment = VerticalAlignment.Center; dot.HorizontalAlignment = HorizontalAlignment.Center;
@@ -226,9 +232,9 @@ public partial class MainWindow
         var token = session.Token;
         try
         {
-            if (registrationIssue != null) { Settings(registrationIssue); return; }
+            if (registrationIssue != null) { ShowLaunchError(registrationIssue); return; }
             var key = store.Browser;
-            var work = browser.OpenAsync(key, app.Id, app.Url, token);
+            var work = OpenUrl(key, app.Id, app.Url, token);
             if (await Task.WhenAny(work, Task.Delay(500, token)) != work && !token.IsCancellationRequested)
                 Toast("正在连接 " + BrowserName(key) + "…");
             string action = await work;
@@ -237,12 +243,15 @@ public partial class MainWindow
         catch (OperationCanceledException) { }
         catch (Exception e)
         {
-            if (!token.IsCancellationRequested)
-            {
-                if (Shade.Visibility == Visibility.Visible) Toast(Explain(e));
-                else Settings(Explain(e));
-            }
+            if (!token.IsCancellationRequested) ShowLaunchError(Explain(e));
         }
         finally { if (!token.IsCancellationRequested) opening.Remove(app.Id); }
+    }
+
+    void ShowLaunchError(string message)
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized) RestoreWindow();
+        if (Shade.Visibility == Visibility.Visible) Toast(message);
+        else Settings(message);
     }
 }

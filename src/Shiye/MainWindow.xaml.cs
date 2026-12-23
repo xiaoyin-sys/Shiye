@@ -19,7 +19,9 @@ public partial class MainWindow : Window
     readonly DispatcherTimer statusTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     CancellationTokenSource session = new();
     string? registrationIssue;
-    bool closing;
+    bool closing, initialized;
+    WindowState restoreState = WindowState.Normal;
+    internal Func<string, string, string, CancellationToken, Task<string>> OpenUrl { get; init; }
     TextBox? search;
     Button? defaultAction, pageAction;
     Action? updateBrowser;
@@ -32,6 +34,7 @@ public partial class MainWindow : Window
     {
         this.store = store; this.browser = browser; this.preview = preview;
         this.chooseIcon = chooseIcon ?? ChooseIconFile;
+        OpenUrl = browser.OpenAsync;
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width - 32);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height - 32);
@@ -39,7 +42,11 @@ public partial class MainWindow : Window
         statusTimer.Tick += (_, _) => { updateBrowser?.Invoke(); updateSettings?.Invoke(); };
         Loaded += (_, _) =>
         {
+            if (initialized) return;
+            initialized = true;
             if (!preview) TryRegister();
+            if (!preview) hotkeys = new GlobalHotkeys(this, ShortcutTriggered);
+            else hotkeys = PreviewHotkeys?.Invoke(ShortcutTriggered);
             if (store.TryResume()) Dashboard();
             else Account();
             statusTimer.Start();
@@ -47,6 +54,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closing = true; notification.Stop(); statusTimer.Stop();
+            hotkeys?.Dispose();
             session.Cancel(); session.Dispose(); browser.Dispose(); store.Dispose();
         };
     }
@@ -60,6 +68,13 @@ public partial class MainWindow : Window
     void Minimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     void Maximize(object sender, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     void CloseWindow(object sender, RoutedEventArgs e) => Close();
+    internal void RestoreWindow()
+    {
+        if (closing) return;
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = restoreState;
+        if (!preview) Activate();
+    }
     void DragTitle(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || e.LeftButton != MouseButtonState.Pressed) return;
@@ -68,6 +83,7 @@ public partial class MainWindow : Window
     }
     void OnWindowStateChanged(object? sender, EventArgs e)
     {
+        if (WindowState != WindowState.Minimized) restoreState = WindowState;
         if (SizeButton == null) return;
         bool full = WindowState == WindowState.Maximized;
         Shell.Margin = full ? new Thickness(SystemParameters.WindowResizeBorderThickness.Left + 4) : new Thickness(0);
@@ -76,6 +92,7 @@ public partial class MainWindow : Window
     }
     void OnKeys(object sender, KeyEventArgs e)
     {
+        if (RecordShortcut(e)) return;
         if (Mouse.Captured is Button { Tag: Board } row)
         {
             if (e.Key == Key.Escape) row.ReleaseMouseCapture();
@@ -138,6 +155,7 @@ public partial class MainWindow : Window
 
     void Account()
     {
+        SyncHotkeys(signedIn: false);
         search = null; updateBrowser = null; defaultAction = pageAction = null; board = null; entries = [];
         bool first = !store.HasAccount;
         var grid = Columns(-.46, -.54);

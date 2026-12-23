@@ -16,6 +16,7 @@ public partial class MainWindow
     IInputElement? previousFocus;
     void Dialog(string title, double width = 466)
     {
+        recordShortcut = null;
         if (Shade.Visibility != Visibility.Visible) previousFocus = Keyboard.FocusedElement;
         updateSettings = null;
         defaultAction = null;
@@ -33,6 +34,7 @@ public partial class MainWindow
     }
     void Dismiss()
     {
+        recordShortcut = null;
         defaultAction = pageAction;
         updateSettings = null;
         Shade.Visibility = Visibility.Collapsed;

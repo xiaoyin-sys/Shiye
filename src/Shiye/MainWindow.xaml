@@ -14,7 +14,7 @@
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2,3,0">
         <Button x:Name="HideButton" ToolTip="最小化" FontFamily="Segoe MDL2 Assets" FontSize="11" Width="44" Height="32" Content="&#xE921;" Click="Minimize"/>
         <Button x:Name="SizeButton" ToolTip="最大化" FontFamily="Segoe MDL2 Assets" FontSize="11" Width="44" Height="32" Content="&#xE922;" Click="Maximize"/>
-        <Button x:Name="CloseButton" ToolTip="关闭" FontFamily="Segoe MDL2 Assets" FontSize="11" Width="44" Height="32" Content="&#xE8BB;" Click="CloseWindow"/>
+        <Button x:Name="CloseButton" ToolTip="隐藏到系统托盘" AutomationProperties.Name="隐藏到系统托盘" FontFamily="Segoe MDL2 Assets" FontSize="11" Width="44" Height="32" Content="&#xE8BB;" Click="CloseWindow"/>
       </StackPanel>
     </Grid>
     <Grid x:Name="Shade" Background="#640F1433" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" FocusManager.IsFocusScope="True">

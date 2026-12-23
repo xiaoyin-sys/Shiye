@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -112,6 +113,7 @@ static class Program
             Wait(() => Find<Button>("打开 费用报销") != null);
             CheckScrollingSort();
             CheckBoardDeletion();
+            CheckTrayAndShortcuts();
             Console.WriteLine($"Desktop smoke test passed with {checks} assertions");
             return 0;
         }
@@ -137,6 +139,128 @@ static class Program
         win = new MainWindow(store, new BrowserService(), preview: true, chooseIcon: () => pickedImage)
         { WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false, ShowActivated = false, Left = -5000, Top = -4000 };
         win.Show(); win.Width = 1120; win.Height = 735; Flush();
+    }
+
+    sealed class TestHotkeys(Action<string> triggered) : IGlobalHotkeys
+    {
+        internal readonly Dictionary<string, string> Keys = new();
+        internal bool Disposed;
+        public void Set(string id, string? value)
+        {
+            if (value == null) { Keys.Remove(id); return; }
+            if (value == "Ctrl+Alt+Q" || Keys.Any(x => x.Key != id && x.Value == value))
+                throw new InvalidOperationException("快捷键已被占用。");
+            Keys[id] = value;
+        }
+        public void ClearApps()
+        {
+            foreach (string id in Keys.Keys.Where(k => k != "launcher").ToArray()) Keys.Remove(id);
+        }
+        public void Dispose() { Disposed = true; Keys.Clear(); }
+        internal void Fire(string id) => triggered(id);
+    }
+
+    static void CheckTrayAndShortcuts()
+    {
+        win.Close(); Flush();
+        var directory = Path.Combine(folder, "tray");
+        AppEntry entry;
+        Board board;
+        using (var seed = new LocalStore(directory))
+        {
+            seed.Register("小林", "TestOnly-123", true);
+            var current = seed.AddBoard("日常办公");
+            board = seed.AddBoard("项目协作");
+            seed.LastBoardId = current.Id;
+            seed.AddApp(current.Id, "办公门户", "briefcase", "https://oa.example.com");
+            seed.AddApp(current.Id, "数据看板", "chart", "https://data.example.com");
+            entry = seed.AddApp(board.Id, "团队知识库", "doc", "https://wiki.example.com");
+        }
+
+        TestHotkeys bindings = null!;
+        List<(string Browser, string Id, string Url)> launches = [];
+        void Start()
+        {
+            store = new LocalStore(directory);
+            win = new MainWindow(store, new BrowserService(), preview: true)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false, ShowActivated = false,
+                Left = -5000, Top = -4000, Width = 1120, Height = 735,
+                PreviewHotkeys = fire => bindings = new TestHotkeys(fire),
+                OpenUrl = (browser, id, url, _) => { launches.Add((browser, id, url)); return Task.FromResult("focused"); }
+            };
+            win.Show(); Flush();
+        }
+        void Choose(Key key)
+        {
+            Find<ComboBox>("主键")!.SelectedValue = key;
+            Flush();
+        }
+        Start();
+        NativeHotkeyChecks.Run(win, Check);
+        using (var tray = new TrayService(win, showIcon: false))
+        {
+            Check(bindings.Keys.Count == 0);
+            Click("快捷键设置");
+            Click("设置快捷键 显示拾页");
+            Click("保存快捷键");
+            Check(store.LauncherHotkey == null && Find<ComboBox>("主键") != null);
+            Choose(Key.S);
+            Snap("shortcut-edit");
+            Click("保存快捷键");
+            Check(store.LauncherHotkey == "Ctrl+Alt+S" && bindings.Keys["launcher"] == "Ctrl+Alt+S");
+            Click("设置快捷键 显示拾页");
+            Choose(Key.Q); Click("保存快捷键");
+            Check(All<TextBlock>().Any(x => x.Text.Contains("被占用")));
+            Check(store.LauncherHotkey == "Ctrl+Alt+S" && bindings.Keys["launcher"] == "Ctrl+Alt+S");
+            Click("取消");
+            Set("筛选快捷键", "项目协作");
+            Check(Find<Button>("设置快捷键 办公门户") == null);
+            Click("设置快捷键 团队知识库");
+            Choose(Key.S); Click("保存快捷键");
+            Check(store.GetAppHotkeys().Count == 0);
+            Choose(Key.D1); Click("保存快捷键");
+            Check(bindings.Keys[entry.Id] == "Ctrl+Alt+1" && store.GetAppHotkeys()[entry.Id] == "Ctrl+Alt+1");
+            Set("筛选快捷键", "");
+            Snap("shortcuts");
+            Click("完成");
+            Set("搜索应用", "办公");
+            Click("隐藏到系统托盘");
+            Check(!win.IsVisible && !bindings.Disposed);
+            bindings.Fire(entry.Id); Flush();
+            Check(!win.IsVisible && launches.Single() == ("chrome", entry.Id, entry.Url));
+            bindings.Fire("launcher"); Flush();
+            Check(win.IsVisible && Find<TextBox>("搜索应用")?.Text == "办公");
+            Click("新增应用"); Set("应用名称", "未保存的输入");
+            win.Close(); Flush(); tray.Restore(); Flush();
+            Check(Find<TextBox>("应用名称")?.Text == "未保存的输入");
+            Click("取消");
+            win.WindowState = WindowState.Minimized;
+            tray.Restore(); Flush();
+            Check(win.WindowState == WindowState.Normal);
+            win.Close(); Flush();
+            tray.ExitProgram(); Flush();
+            Check(bindings.Disposed && !win.IsLoaded);
+        }
+        Start();
+        Check(bindings.Keys.Count == 2 && bindings.Keys[entry.Id] == "Ctrl+Alt+1");
+        Click("退出登录"); Click("退出登录");
+        Check(bindings.Keys.Count == 1 && bindings.Keys.ContainsKey("launcher"));
+        bindings.Fire(entry.Id);
+        Check(launches.Count == 1 && Find<PasswordBox>("密码") != null);
+        Set("密码", "TestOnly-123"); Click("登 录");
+        Wait(() => Find<Button>("快捷键设置") != null);
+        Check(bindings.Keys[entry.Id] == "Ctrl+Alt+1");
+        Click(board.Name);
+        Click("编辑 团队知识库");
+        Set("应用链接", "https://example.com/new"); Click("保存修改");
+        bindings.Fire(entry.Id); Flush();
+        Check(launches.Count == 2 && launches[^1].Url == "https://example.com/new");
+        Click("删除工作台"); Click("确认删除");
+        Check(!bindings.Keys.ContainsKey(entry.Id));
+        Click("快捷键设置"); Click("设置快捷键 显示拾页"); Click("清除快捷键");
+        Check(store.LauncherHotkey == null && bindings.Keys.Count == 0);
+        Click("完成");
     }
 
     static Point Center(Button row, BoardList list) =>

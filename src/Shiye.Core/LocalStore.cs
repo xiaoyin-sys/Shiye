@@ -57,6 +57,12 @@ public sealed partial class LocalStore : IDisposable
                     url TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS apps_by_board ON apps(board_id);
+                CREATE TABLE IF NOT EXISTS hotkeys (
+                    app_id TEXT REFERENCES apps(id) ON DELETE CASCADE,
+                    shortcut TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(shortcut)) BETWEEN 1 AND 48)
+                );
+                -- NULL represents the launcher. Give it one slot like every other target.
+                CREATE UNIQUE INDEX IF NOT EXISTS hotkey_targets ON hotkeys(COALESCE(app_id, ''));
                 CREATE TABLE IF NOT EXISTS account (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     username TEXT NOT NULL,
@@ -161,8 +167,14 @@ public sealed partial class LocalStore : IDisposable
 
     public IReadOnlyList<AppEntry> GetApps(string boardId) =>
         ReadRows("SELECT id, board_id, name, icon, url FROM apps WHERE board_id = $board ORDER BY rowid",
-            row => new AppEntry(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4)),
-            ("$board", boardId));
+            ReadApp, ("$board", boardId));
+
+    public AppEntry? FindApp(string appId) =>
+        ReadRows("SELECT id, board_id, name, icon, url FROM apps WHERE id = $id",
+            ReadApp, ("$id", appId)).SingleOrDefault();
+
+    private static AppEntry ReadApp(SqliteDataReader row) =>
+        new(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4));
 
     public AppEntry AddApp(string boardId, string name, string icon, string url)
     {

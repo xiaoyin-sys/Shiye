@@ -10,32 +10,30 @@ namespace Shiye;
 public partial class App : Application
 {
     Mutex? singleInstance;
+    EventWaitHandle? activate;
+    RegisteredWaitHandle? watch;
+    TrayService? tray;
 
-    [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32.dll")] static extern bool IsIconic(nint window);
-    [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint window, int how);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
 
-    static bool ShowExisting()
+    static void AllowExistingToActivate()
     {
+        // A hidden window has no Process.MainWindowHandle. Grant foreground permission
+        // to the running copy, and let its UI thread do the actual restore.
         using var current = Process.GetCurrentProcess();
-        var peers = Process.GetProcessesByName(current.ProcessName);
-        try
+        foreach (var peer in Process.GetProcessesByName(current.ProcessName))
         {
-            foreach (var peer in peers)
+            using (peer)
             {
                 try
                 {
-                    if (peer.Id == current.Id || peer.SessionId != current.SessionId || peer.MainWindowTitle != "拾页 · 个人工作台") continue;
-                    var window = peer.MainWindowHandle;
-                    if (window == 0) continue;
-                    if (IsIconic(window)) ShowWindowAsync(window, 9);
-                    return SetForegroundWindow(window);
+                    if (peer.Id != current.Id && peer.SessionId == current.SessionId &&
+                        string.Equals(peer.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                        AllowSetForegroundWindow(peer.Id);
                 }
                 catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             }
-            return false;
         }
-        finally { foreach (var peer in peers) peer.Dispose(); }
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -44,10 +42,14 @@ public partial class App : Application
         try
         {
             if (e.Args is ["--unregister"]) { BrowserService.Unregister(); Shutdown(); return; }
-            singleInstance = new Mutex(true, @"Local\Shiye.Desktop.v1", out var first);
+            // Create the auto-reset event first so a simultaneous second launch can
+            // signal even while the main window is still loading. It carries no data.
+            activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Shiye.Desktop.Restore.v1");
+            singleInstance = new Mutex(false, @"Local\Shiye.Desktop.v1", out var first);
             if (!first)
             {
-                if (!ShowExisting()) MessageBox.Show("拾页已在运行。请从任务栏切换到拾页窗口。", "拾页");
+                AllowExistingToActivate();
+                activate.Set();
                 Shutdown();
                 return;
             }
@@ -57,6 +59,9 @@ public partial class App : Application
             var window = new MainWindow(store, service);
             MainWindow = window;
             window.Show();
+            tray = new TrayService(window);
+            watch = ThreadPool.RegisterWaitForSingleObject(activate,
+                (_, _) => Dispatcher.InvokeAsync(() => tray?.Restore()), null, Timeout.Infinite, false);
         }
         catch (Exception ex)
         {
@@ -65,8 +70,17 @@ public partial class App : Application
         }
     }
 
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        if (!e.Cancel) tray?.Dispose();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        watch?.Unregister(null);
+        activate?.Dispose();
+        tray?.Dispose();
         singleInstance?.Dispose();
         base.OnExit(e);
     }

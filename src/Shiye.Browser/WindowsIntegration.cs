@@ -84,20 +84,13 @@ internal static class WindowsIntegration
     public static string Label(string browser) => browser == "edge" ? "Edge" : "Chrome";
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
-
-    [DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(uint processId);
 
-    // When the click originates in the foreground client, let the selected
-    // browser focus its window. This temporary permission expires on user input.
+    // A global shortcut can originate while the launcher is hidden. Ask Windows
+    // to pass any foreground permission from this interaction to the chosen browser.
     public static void PermitFocus(string browser)
     {
-        GetWindowThreadProcessId(GetForegroundWindow(), out uint active);
-        if (active != Environment.ProcessId || Find(browser) is not { } path) return;
+        if (Find(browser) is not { } path) return;
         if (FindWindowProcess(path) is { } pid)
             AllowSetForegroundWindow((uint)pid);
     }

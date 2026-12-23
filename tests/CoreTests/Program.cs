@@ -11,6 +11,7 @@ try
     BoardTests(Path.Combine(temp.FullName, "工作台测试"));
     BoardOrderTests(Path.Combine(temp.FullName, "工作台排序"));
     MoveTests(Path.Combine(temp.FullName, "应用移动和本地图标"));
+    HotkeyTests(Path.Combine(temp.FullName, "快捷键"));
     CredentialTests(Path.Combine(temp.FullName, "凭据测试"));
     Console.WriteLine($"PASS: {checks} Shiye.Core checks.");
 }
@@ -183,6 +184,9 @@ void BoardOrderTests(string directory)
         store.LastBoardId = b.Id;
         Require(store.GetBoards().SequenceEqual([a, b, c, d]) && store.GetApps(b.Id).Single() == app,
             "旧库升级按创建顺序保留原有图标和应用");
+        Require(store.LauncherHotkey == null && store.GetAppHotkeys().Count == 0
+            && store.GetShortcutTargets().Single() == new AppShortcutTarget(app.Id, app.Name, b.Name),
+            "旧库升级时快捷键默认为空，可以选择已有应用");
         store.MoveBoard(b.Id, 1);
         Throws<ArgumentOutOfRangeException>(() => store.MoveBoard(a.Id, -1));
         Throws<ArgumentOutOfRangeException>(() => store.MoveBoard(a.Id, 4));
@@ -271,6 +275,98 @@ void MoveTests(string directory)
         store.UpdateApp(report.Id, report.Name, "disk", report.Url);
         Require(store.GetApps(target.Id).Last() == report with { Icon = "disk" }, "恢复内置图标保留其余字段");
     }
+}
+
+void HotkeyTests(string directory)
+{
+    const string launcher = "Ctrl+Alt+S", firstKey = "Ctrl+Shift+F2", secondKey = "Ctrl+Alt+Z";
+    const string url = "https://example.org/";
+    Board source, target;
+    AppEntry first, second, spare;
+
+    void CheckLocked(LocalStore store, string appId)
+    {
+        Throws<InvalidOperationException>(() => store.LauncherHotkey = null);
+        Throws<InvalidOperationException>(() => store.GetAppHotkeys());
+        Throws<InvalidOperationException>(() => store.GetShortcutTargets());
+        Throws<InvalidOperationException>(() => store.SetAppHotkey(appId, firstKey));
+        Throws<InvalidOperationException>(() => store.SetAppHotkey(appId, null));
+        Throws<InvalidOperationException>(() => store.FindApp(appId));
+    }
+
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.LauncherHotkey == null, "首次启动未配置呼出快捷键");
+        CheckLocked(store, "missing");
+        store.Register("快捷键", "Work&123", false);
+        Require(store.GetShortcutTargets().Count == 0 && store.GetAppHotkeys().Count == 0,
+            "没有工作台时快捷键列表为空");
+        store.LauncherHotkey = " " + launcher + " ";
+        source = store.AddBoard("办公");
+        target = store.AddBoard("其他");
+        first = store.AddApp(source.Id, "报表", "box", url);
+        second = store.AddApp(target.Id, "报表", "web", url);
+        spare = store.AddApp(source.Id, "其他应用", "disk", url);
+        store.SetAppHotkey(first.Id, firstKey);
+        store.SetAppHotkey(first.Id, firstKey);
+        store.SetAppHotkey(second.Id, secondKey);
+        Require(store.GetShortcutTargets().SequenceEqual([
+            new AppShortcutTarget(first.Id, first.Name, source.Name),
+            new AppShortcutTarget(spare.Id, spare.Name, source.Name),
+            new AppShortcutTarget(second.Id, second.Name, target.Name)
+        ]), "快捷键可选应用包含未配置项，按工作台和应用顺序分组");
+
+        foreach (var invalid in new[] { " ", "Ctrl+\0B", new string('X', 49) })
+        {
+            Throws<ArgumentException>(() => store.SetAppHotkey(first.Id, invalid));
+            Throws<ArgumentException>(() => store.LauncherHotkey = invalid);
+        }
+        Throws<ArgumentException>(() => store.SetAppHotkey(null!, null));
+        Throws<InvalidOperationException>(() => store.SetAppHotkey("missing", "Ctrl+Alt+H"));
+        Throws<InvalidOperationException>(() => store.SetAppHotkey(first.Id, secondKey));
+        Throws<InvalidOperationException>(() => store.SetAppHotkey(first.Id, launcher.ToLowerInvariant()));
+        Throws<InvalidOperationException>(() => store.LauncherHotkey = firstKey.ToUpperInvariant());
+        var keys = store.GetAppHotkeys();
+        Require(store.LauncherHotkey == launcher && keys.Count == 2 && keys[first.Id] == firstKey
+            && keys[second.Id] == secondKey, "快捷键冲突时保留双方原绑定，同名应用互不影响");
+
+        store.MoveBoard(target.Id, 0);
+        store.RenameBoard(target.Id, "财务");
+        store.UpdateApp(first.Id, target.Id, "月度报表", "web", url + "report");
+        first = first with { BoardId = target.Id, Name = "月度报表", Icon = "web", Url = url + "report" };
+        Require(store.GetShortcutTargets().SequenceEqual([
+            new AppShortcutTarget(first.Id, first.Name, "财务"),
+            new AppShortcutTarget(second.Id, second.Name, "财务"),
+            new AppShortcutTarget(spare.Id, spare.Name, source.Name)
+        ]), "快捷键列表跟随工作台排序、重命名和应用移动");
+        store.Logout();
+        Require(store.LauncherHotkey == launcher, "退出后仍能呼出登录窗口");
+        CheckLocked(store, first.Id);
+    }
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.LauncherHotkey == launcher && store.Login("快捷键", "Work&123", false),
+            "重启后保留呼出快捷键");
+        Require(store.GetAppHotkeys()[first.Id] == firstKey && store.FindApp(first.Id) == first,
+            "重启后应用快捷键找到已更新的应用");
+        store.DeleteApp(first.Id);
+        Require(store.FindApp(first.Id) == null && !store.GetAppHotkeys().ContainsKey(first.Id),
+            "删除应用自动移除快捷键");
+        store.SetAppHotkey(spare.Id, firstKey);
+        store.DeleteBoard(target.Id);
+        Require(store.FindApp(second.Id) == null && store.GetAppHotkeys().Single().Key == spare.Id,
+            "删除工作台仅清除本工作台的应用快捷键");
+        store.LauncherHotkey = secondKey;
+        store.SetAppHotkey(spare.Id, launcher);
+        Require(store.LauncherHotkey == secondKey && store.GetAppHotkeys()[spare.Id] == launcher,
+            "可以改绑并复用已释放的组合");
+        store.SetAppHotkey(spare.Id, null);
+        store.SetAppHotkey(spare.Id, null);
+        store.LauncherHotkey = null;
+    }
+    using (var store = new LocalStore(directory))
+        Require(store.LauncherHotkey == null && store.Login("快捷键", "Work&123", false)
+            && store.GetAppHotkeys().Count == 0 && store.FindApp(spare.Id) == spare, "清除快捷键保留应用");
 }
 
 void CredentialTests(string directory)
