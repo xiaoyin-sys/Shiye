@@ -2,7 +2,10 @@ using Microsoft.Data.Sqlite;
 
 namespace Shiye.Core;
 
-public record Board(string Id, string Name);
+public record Board(string Id, string Name)
+{
+    public long IconIndex { get; init; }
+}
 public record AppEntry(string Id, string BoardId, string Name, string Icon, string Url);
 
 public sealed partial class LocalStore : IDisposable
@@ -32,6 +35,20 @@ public sealed partial class LocalStore : IDisposable
                     id TEXT NOT NULL PRIMARY KEY,
                     name TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS board_order (
+                    icon_id INTEGER PRIMARY KEY,
+                    board_id TEXT NOT NULL UNIQUE REFERENCES boards(id) ON DELETE CASCADE,
+                    position INTEGER
+                );
+                CREATE TRIGGER IF NOT EXISTS append_board AFTER INSERT ON boards
+                BEGIN
+                    INSERT INTO board_order(board_id) VALUES (NEW.id);
+                END;
+                -- Preserve the original sidebar icon sequence even when deleted boards left rowid gaps.
+                INSERT INTO board_order(board_id)
+                    SELECT id FROM boards WHERE NOT EXISTS (
+                        SELECT 1 FROM board_order WHERE board_id = boards.id
+                    ) ORDER BY rowid;
                 CREATE TABLE IF NOT EXISTS apps (
                     id TEXT NOT NULL PRIMARY KEY,
                     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
@@ -79,14 +96,50 @@ public sealed partial class LocalStore : IDisposable
     }
 
     public IReadOnlyList<Board> GetBoards() =>
-        ReadRows("SELECT id, name FROM boards ORDER BY rowid",
-            row => new Board(row.GetString(0), row.GetString(1)));
+        ReadRows("""
+            SELECT id, name, icon_id - 1 FROM boards JOIN board_order ON board_id = id
+            ORDER BY position IS NULL, position, icon_id
+            """, row => new Board(row.GetString(0), row.GetString(1)) { IconIndex = row.GetInt64(2) });
 
     public Board AddBoard(string name)
     {
         var board = new Board(Guid.NewGuid().ToString("N"), Clean(name, "工作台名称", 24));
-        Change("INSERT INTO boards(id, name) VALUES ($id, $name)", ("$id", board.Id), ("$name", board.Name));
-        return board;
+        return ReadRows("""
+            INSERT INTO boards(id, name) VALUES ($id, $name);
+            SELECT icon_id - 1 FROM board_order WHERE board_id = $id
+            """, row => board with { IconIndex = row.GetInt64(0) },
+            ("$id", board.Id), ("$name", board.Name)).Single();
+    }
+
+    public void MoveBoard(string id, int newIndex)
+    {
+        lock (_gate)
+        {
+            RequireLogin();
+            using var transaction = _db.BeginTransaction();
+            var boards = GetBoards().ToList();
+            var oldIndex = boards.FindIndex(b => b.Id == id);
+            if (oldIndex < 0)
+                throw new InvalidOperationException("工作台已不存在，请刷新后再试。");
+            if (newIndex < 0 || newIndex >= boards.Count)
+                throw new ArgumentOutOfRangeException(nameof(newIndex), "目标位置超出工作台范围。");
+            if (oldIndex == newIndex)
+                return;
+
+            var moved = boards[oldIndex];
+            boards.RemoveAt(oldIndex);
+            boards.Insert(newIndex, moved);
+            using var update = Command("UPDATE board_order SET position = $position WHERE board_id = $id");
+            var position = update.Parameters.Add("$position", SqliteType.Integer);
+            var boardId = update.Parameters.Add("$id", SqliteType.Text);
+            for (var i = 0; i < boards.Count; i++)
+            {
+                position.Value = i;
+                boardId.Value = boards[i].Id;
+                update.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        }
     }
 
     public void RenameBoard(string id, string name) =>

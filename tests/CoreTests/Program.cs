@@ -9,6 +9,7 @@ try
 {
     AccountTests(Path.Combine(temp.FullName, "账号测试"));
     BoardTests(Path.Combine(temp.FullName, "工作台测试"));
+    BoardOrderTests(Path.Combine(temp.FullName, "工作台排序"));
     MoveTests(Path.Combine(temp.FullName, "应用移动和本地图标"));
     CredentialTests(Path.Combine(temp.FullName, "凭据测试"));
     Console.WriteLine($"PASS: {checks} Shiye.Core checks.");
@@ -135,6 +136,81 @@ void BoardTests(string directory)
         Throws<InvalidOperationException>(() => store.RenameBoard(first.Id, "已删"));
         store.DeleteBoard(second.Id);
         Require(store.GetBoards().Count == 0 && store.HasAccount, "最后一个工作台可删除，账号保留");
+    }
+}
+
+void BoardOrderTests(string directory)
+{
+    // Simulate v1.1 with non-contiguous rowids and a saved app.
+    Directory.CreateDirectory(directory);
+    var connection = new SqliteConnectionStringBuilder
+    {
+        DataSource = Path.Combine(directory, "shiye.db"),
+        Pooling = false
+    }.ToString();
+    void Execute(string sql)
+    {
+        using var db = new SqliteConnection(connection);
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+    Execute("""
+        CREATE TABLE boards (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL);
+        INSERT INTO boards(rowid, id, name) VALUES (2, 'a', '一'), (5, 'b', '二'), (7, 'c', '三'), (8, 'd', '四');
+        CREATE TABLE apps (
+            id TEXT NOT NULL PRIMARY KEY,
+            board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, icon TEXT NOT NULL, url TEXT NOT NULL
+        );
+        INSERT INTO apps VALUES ('app', 'b', '报表', 'box', 'https://example.org/');
+        """);
+    var a = new Board("a", "一");
+    var b = new Board("b", "二") { IconIndex = 1 };
+    var c = new Board("c", "三") { IconIndex = 2 };
+    var d = new Board("d", "四") { IconIndex = 3 };
+    var app = new AppEntry("app", "b", "报表", "box", "https://example.org/");
+    Board last;
+    using (var store = new LocalStore(directory))
+    {
+        Throws<InvalidOperationException>(() => store.MoveBoard(a.Id, 2));
+        store.Register("工作台", "Work&123", true);
+        store.Browser = "edge";
+        store.LastBoardId = b.Id;
+        Require(store.GetBoards().SequenceEqual([a, b, c, d]) && store.GetApps(b.Id).Single() == app,
+            "旧库升级按创建顺序保留原有图标和应用");
+        store.MoveBoard(b.Id, 1);
+        Throws<ArgumentOutOfRangeException>(() => store.MoveBoard(a.Id, -1));
+        Throws<ArgumentOutOfRangeException>(() => store.MoveBoard(a.Id, 4));
+        Throws<InvalidOperationException>(() => store.MoveBoard("missing", 0));
+        Require(store.GetBoards().SequenceEqual([a, b, c, d]), "原地移动或非法输入不改变顺序");
+        store.MoveBoard(b.Id, 3);
+        Require(store.GetBoards().SequenceEqual([a, c, d, b]), "向下移至末尾，图标跟随工作台");
+        store.MoveBoard(d.Id, 0);
+        Require(store.GetBoards().SequenceEqual([d, a, c, b]), "向上移至首位");
+        store.MoveBoard(b.Id, 1);
+        store.RenameBoard(b.Id, "财务");
+        b = b with { Name = "财务" };
+        store.DeleteBoard(a.Id);
+        Throws<InvalidOperationException>(() => store.MoveBoard(a.Id, 0));
+        last = store.AddBoard("新建");
+        Require(store.GetBoards().SequenceEqual([d, b, c, last]) && last.IconIndex == 4,
+            "中间插入、重命名、删除后顺序稳定，新增工作台位于末尾");
+        Require(store.LastBoardId == b.Id && store.GetApps(b.Id).Single() == app, "保留当前选中工作台及应用");
+    }
+    Execute("""
+        CREATE TRIGGER fail_move BEFORE UPDATE ON board_order WHEN NEW.board_id = 'b'
+        BEGIN SELECT RAISE(ABORT, '模拟移动失败'); END;
+        """);
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.TryResume() && store.Browser == "edge" && store.LastBoardId == b.Id,
+            "持久化后保留登录、浏览器和选中工作台");
+        Require(store.GetBoards().SequenceEqual([d, b, c, last]) && store.GetApps(b.Id).Single() == app,
+            "重启仍保留工作台顺序、图标和应用");
+        Throws<SqliteException>(() => store.MoveBoard(last.Id, 0));
+        Require(store.GetBoards().SequenceEqual([d, b, c, last]), "排序写入中断时原子回滚");
     }
 }
 

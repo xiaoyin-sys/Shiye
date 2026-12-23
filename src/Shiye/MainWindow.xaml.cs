@@ -76,6 +76,12 @@ public partial class MainWindow : Window
     }
     void OnKeys(object sender, KeyEventArgs e)
     {
+        if (Mouse.Captured is Button { Tag: Board } row)
+        {
+            if (e.Key == Key.Escape) row.ReleaseMouseCapture();
+            e.Handled = true;
+            return;
+        }
         var modal = Shade.Visibility == Visibility.Visible;
         if (e.Key == Key.Escape)
         {

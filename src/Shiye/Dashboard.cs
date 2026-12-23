@@ -75,32 +75,44 @@ public partial class MainWindow
         Text("本地账号", 12, Subtle).Place(details, 3);
         Glyph("\xE7E8", "退出登录", () => Confirm("退出登录", "退出后需要重新输入账号和密码。浏览器中已打开的页面会保留。", "退出登录", Logout)).Cell(account, 2);
         Docked(footer, Dock.Bottom);
-        var nav = new StackPanel();
-        int n = 0;
+        if (boards.Count == 0)
+        {
+            Text("还没有工作台", 13, Subtle).Gap(12, 8).Place(panel).VerticalAlignment = VerticalAlignment.Top;
+            return side;
+        }
+        var nav = new BoardList((id, index) =>
+        {
+            try { store.MoveBoard(id, index); return true; }
+            catch (Exception ex) { Toast(Explain(ex)); return false; }
+        }).Place(panel);
+        string[] shapes = { "\xECA5", "\xE821", "\xE8F1", "\xE8B7", "\xEA86", "\xE7B8" };
         foreach (var b in boards)
         {
             bool active = b.Id == board?.Id;
             var item = Columns(26, -1, 0);
             string color = active ? Accent : Muted;
-            string[] shapes = { "\xECA5", "\xE821", "\xE8F1", "\xE8B7", "\xEA86", "\xE7B8" };
-            Symbol(shapes[n++ % shapes.Length], 17, color).Cell(item, 0);
+            Symbol(shapes[b.IconIndex % shapes.Length], 17, color).Cell(item, 0);
             Text(b.Name, 14, active ? Accent : Ink, active).Gap(9, 0, 4).Cell(item, 1);
-            if (active)
+            if (boards.Count > 1)
             {
-                var mark = Box(null, Accent, 3).Cell(item, 2);
-                mark.Height = mark.Width = 6; mark.VerticalAlignment = VerticalAlignment.Center;
+                var grip = new UniformGrid { Columns = 2, Rows = 3, Height = 18, Width = 12,
+                    VerticalAlignment = VerticalAlignment.Center, Cursor = System.Windows.Input.Cursors.SizeNS }.Cell(item, 2);
+                for (int i = 0; i < 6; i++)
+                {
+                    var gripDot = Box(null, active ? Accent : "#ACB1C3", 2).Place(grip);
+                    gripDot.Width = gripDot.Height = 3;
+                }
             }
-            var choose = Ui.Button(item, () => Dashboard(b.Id)).Label(b.Name).Place(nav);
-            choose.ToolTip = b.Name; choose.Height = 44; choose.Margin = new Thickness(0, 0, 0, 5);
+            var choose = Ui.Button(item, () => Dashboard(b.Id)).Label(b.Name);
+            choose.ToolTip = boards.Count > 1 ? b.Name + "\n按住拖动排序，或右键移到最上方" : b.Name;
             choose.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             choose.Padding = new Thickness(9, 0, 14, 0);
             var rename = new MenuItem { Header = "重命名" };
             rename.Click += (_, _) => BoardDialog(b);
             choose.ContextMenu = new ContextMenu { Items = { rename } };
             if (active) choose.Background = Paint("#EFEDFF");
+            nav.AddBoard(choose, b, active, boards.Count > 1);
         }
-        if (boards.Count == 0) Text("还没有工作台", 13, Subtle).Gap(12, 8).Place(nav);
-        new ScrollViewer { Content = nav }.Place(panel);
         return side;
     }
 

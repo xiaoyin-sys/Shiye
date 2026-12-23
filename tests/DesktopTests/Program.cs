@@ -84,6 +84,7 @@ static class Program
             Click("日常办公");
             Wait(() => !((FrameworkElement)win.FindName("Notice")).IsVisible, 5500);
             Snap("home");
+            CheckBoardSorting(board);
             Set("搜索应用", "报销");
             Check(Find<Button>("打开 办公门户") == null);
             Click("清空搜索");
@@ -109,6 +110,7 @@ static class Program
             Set("密码", "TestOnly-123");
             Click("登 录");
             Wait(() => Find<Button>("打开 费用报销") != null);
+            CheckScrollingSort();
             Console.WriteLine($"Desktop smoke test passed with {checks} assertions");
             return 0;
         }
@@ -134,6 +136,104 @@ static class Program
         win = new MainWindow(store, new BrowserService(), preview: true, chooseIcon: () => pickedImage)
         { WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false, ShowActivated = false, Left = -5000, Top = -4000 };
         win.Show(); win.Width = 1120; win.Height = 735; Flush();
+    }
+
+    static Point Center(Button row, BoardList list) =>
+        row.TranslatePoint(new Point(row.ActualWidth / 2, row.ActualHeight / 2), list);
+
+    static void CheckBoardSorting(Board active)
+    {
+        var initial = store.GetBoards();
+        var list = All<BoardList>().Single();
+        var first = Find<Button>(initial[0].Name)!;
+        var last = Find<Button>(initial[^1].Name)!;
+        var origin = Center(last, list);
+        var top = Center(first, list);
+        list.Press(last, origin);
+        list.Track(origin + new Vector(0, 1));
+        list.Release(origin);
+        Check(store.GetBoards().SequenceEqual(initial));
+        list.Press(last, origin);
+        list.Track(top);
+        Check(store.GetBoards().SequenceEqual(initial));
+        Flush();
+        Snap("sorting");
+        list.Cancel(); Flush();
+        Check(Center(first, list) == top && Center(last, list) == origin);
+        list.Press(last, origin);
+        list.Track(top);
+        list.Release(new Point(list.ActualWidth + 40, top.Y));
+        Check(store.GetBoards().SequenceEqual(initial));
+
+        Set("搜索应用", "报销");
+        list.Press(last, origin);
+        list.Track(top);
+        list.Release(top);
+        Flush();
+        Check(Center(last, list) == top);
+        Check(store.GetBoards().SequenceEqual(initial.TakeLast(1).Concat(initial.SkipLast(1))));
+        Check(store.LastBoardId == active.Id && Find<TextBox>("搜索应用")?.Text == "报销");
+        Check(Find<Button>("打开 费用报销") != null && Find<Button>("打开 办公门户") == null);
+        Click("清空搜索");
+        Snap("sorted");
+        Click("编辑 费用报销");
+        var choices = Find<ComboBox>("所属工作台")!;
+        Check(choices.Items.Cast<Board>().SequenceEqual(store.GetBoards()) && Equals(choices.SelectedValue, active.Id));
+        Click("取消");
+        win.Close(); Flush(); Show();
+        Check(store.LastBoardId == active.Id && store.GetBoards()[0] == initial[^1]);
+        list = All<BoardList>().Single();
+        last = Find<Button>(initial[^1].Name)!;
+        Check(Center(last, list) == top);
+        list.Press(last, top);
+        list.Track(origin);
+        list.Release(origin);
+        Flush();
+        Check(store.GetBoards().SequenceEqual(initial) && Center(last, list) == origin);
+        void Choose(string caption)
+        {
+            var item = last.ContextMenu.Items.OfType<MenuItem>().Single(i => i.Header as string == caption);
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Flush();
+        }
+        Choose("移到最上方");
+        Check(store.GetBoards().First() == initial[^1] && Center(last, list) == top);
+        Choose("下移");
+        Check(store.GetBoards()[1] == initial[^1]);
+        Choose("上移");
+        Check(store.GetBoards()[0] == initial[^1]);
+        Click(initial[^1].Name);
+        Check(store.LastBoardId == initial[^1].Id);
+        Click(active.Name);
+    }
+
+    static void CheckScrollingSort()
+    {
+        win.Height = win.MinHeight;
+        for (int i = 0; i < 12; i++) store.AddBoard("更多工作台" + i);
+        Click("新建工作台");
+        Set("工作台名称", "最近添加");
+        Click("创建");
+        var last = store.GetBoards()[^1];
+        Check(last.Name == "最近添加" && last.Id == store.LastBoardId);
+        var list = All<BoardList>().Single();
+        var scroll = All<ScrollViewer>(list).Single();
+        var row = Find<Button>(last.Name)!;
+        Wait(() => scroll.VerticalOffset > 0 && Center(row, list).Y < list.ActualHeight);
+        var destination = new Point(55, 10);
+        var previousOffset = scroll.VerticalOffset;
+        list.Press(row, Center(row, list));
+        list.Track(destination);
+        Wait(() => scroll.VerticalOffset < previousOffset);
+        list.Cancel();
+        Wait(() => scroll.VerticalOffset == previousOffset);
+        Check(store.GetBoards()[^1] == last);
+        list.Press(row, Center(row, list));
+        list.Track(destination);
+        Wait(() => scroll.VerticalOffset == 0, 6000);
+        list.Release(destination);
+        Flush();
+        Check(store.GetBoards()[0].Id == last.Id && store.LastBoardId == last.Id);
+        Check(Center(row, list).Y < row.ActualHeight);
     }
     static void CheckBoardAndIconEdits(Board board)
     {
