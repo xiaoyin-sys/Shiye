@@ -111,6 +111,7 @@ static class Program
             Click("登 录");
             Wait(() => Find<Button>("打开 费用报销") != null);
             CheckScrollingSort();
+            CheckBoardDeletion();
             Console.WriteLine($"Desktop smoke test passed with {checks} assertions");
             return 0;
         }
@@ -130,9 +131,9 @@ static class Program
             app.Shutdown();
         }
     }
-    static void Show()
+    static void Show(string? directory = null)
     {
-        store = new LocalStore(folder);
+        store = new LocalStore(directory ?? folder);
         win = new MainWindow(store, new BrowserService(), preview: true, chooseIcon: () => pickedImage)
         { WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false, ShowActivated = false, Left = -5000, Top = -4000 };
         win.Show(); win.Width = 1120; win.Height = 735; Flush();
@@ -235,6 +236,76 @@ static class Program
         Check(store.GetBoards()[0].Id == last.Id && store.LastBoardId == last.Id);
         Check(Center(row, list).Y < row.ActualHeight);
     }
+
+    static void CheckBoardDeletion()
+    {
+        win.Close(); Flush();
+        var directory = Path.Combine(folder, "board-deletion");
+        Board active, other, last;
+        AppEntry report, calendar;
+        using (var seed = new LocalStore(directory))
+        {
+            seed.Register("小林", "TestOnly-123", true);
+            last = seed.AddBoard("日常办公");
+            active = seed.AddBoard("数据分析");
+            other = seed.AddBoard("研发协作");
+            seed.LastBoardId = active.Id;
+            calendar = seed.AddApp(last.Id, "会议日历", "calendar", "https://calendar.example.com");
+            report = seed.AddApp(active.Id, "数据看板", "chart", "https://data.example.com");
+            seed.AddApp(active.Id, "项目进度", "check", "https://projects.example.com");
+            seed.AddApp(other.Id, "代码仓库", "code", "https://git.example.com");
+        }
+        Show(directory);
+        var boards = store.GetBoards();
+        var apps = store.GetApps(active.Id);
+        void CheckPrompt(Board target, int count)
+        {
+            var text = string.Join(" ", All<TextBlock>().Select(t => t.Text));
+            Check(text.Contains(target.Name) && text.Contains($"{count} 个应用入口"));
+            Check(Find<Button>("确认删除") != null && Find<Button>("取消") != null);
+        }
+
+        Click("删除工作台");
+        CheckPrompt(active, 2);
+        Snap("delete-board");
+        Click("取消");
+        Check(store.GetBoards().SequenceEqual(boards) && store.GetApps(active.Id).SequenceEqual(apps));
+        Check(store.LastBoardId == active.Id && Find<Button>("打开 " + report.Name) != null);
+
+        Set("搜索应用", "看板");
+        var remove = Find<Button>(other.Name)!.ContextMenu.Items.OfType<MenuItem>()
+            .Single(i => i.Header as string == "删除工作台");
+        remove.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Flush();
+        CheckPrompt(other, 1);
+        Click("确认删除");
+        Check(Find<Button>(other.Name) == null && store.GetApps(other.Id).Count == 0);
+        Check(store.GetBoards().SequenceEqual(boards.Where(b => b.Id != other.Id)));
+        Check(Find<TextBox>("搜索应用")?.Text == "看板" && Find<Button>("打开 项目进度") == null);
+        Check(store.LastBoardId == active.Id && Find<Button>("打开 " + report.Name) != null);
+        Check(store.GetApps(active.Id).SequenceEqual(apps) && store.GetApps(last.Id).Single() == calendar);
+
+        Click("重命名"); Click("删除");
+        CheckPrompt(active, 2);
+        Click("取消");
+        Click("删除工作台"); Click("确认删除");
+        Check(store.GetBoards().Single().Id == last.Id && store.GetApps(active.Id).Count == 0);
+        Check(store.LastBoardId == last.Id && Find<Button>("打开 " + calendar.Name) != null);
+
+        Click("删除工作台");
+        CheckPrompt(last, 1);
+        Click("确认删除");
+        Check(store.GetBoards().Count == 0 && store.LastBoardId == null && store.GetApps(last.Id).Count == 0);
+        Check(Find<TextBox>("工作台名称") != null && Find<Button>("删除工作台") == null);
+        Set("工作台名称", "新的工作台");
+        Click("创建工作台");
+        var created = store.GetBoards().Single();
+        Check(created.Name == "新的工作台" && store.LastBoardId == created.Id && Find<Button>("新增应用") != null);
+        Click("删除工作台");
+        Check(All<TextBlock>().Any(t => t.Text.Contains("没有应用")));
+        Click("取消");
+        Check(store.GetBoards().Single() == created);
+    }
+
     static void CheckBoardAndIconEdits(Board board)
     {
         var original = store.GetApps(board.Id).Single();

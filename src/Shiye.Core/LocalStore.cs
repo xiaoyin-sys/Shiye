@@ -149,6 +149,16 @@ public sealed partial class LocalStore : IDisposable
     public void DeleteBoard(string id) =>
         Change("DELETE FROM boards WHERE id = $id", ("$id", id));
 
+    public int CountApps(string boardId)
+    {
+        lock (_gate)
+        {
+            RequireLogin();
+            using var cmd = Command("SELECT COUNT(*) FROM apps WHERE board_id = $id", ("$id", boardId));
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+    }
+
     public IReadOnlyList<AppEntry> GetApps(string boardId) =>
         ReadRows("SELECT id, board_id, name, icon, url FROM apps WHERE board_id = $board ORDER BY rowid",
             row => new AppEntry(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4)),

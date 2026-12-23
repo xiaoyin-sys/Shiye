@@ -30,6 +30,7 @@ void AccountTests(string directory)
     {
         Require(!store.HasAccount && store.Username == null && !store.TryResume(), "新库为空");
         Throws<InvalidOperationException>(() => store.GetBoards());
+        Throws<InvalidOperationException>(() => store.CountApps("unknown"));
         Require(!store.Login(username, password, true), "尚未注册时不能登录");
         foreach (var user in new[] { "", " \t", "abc\0def", new string('A', 33) })
             Throws<ArgumentException>(() => store.Register(user, password, true));
@@ -116,6 +117,7 @@ void BoardTests(string directory)
         var removed = store.AddApp(first.Id, "待删", "web", "https://[::1]:8080/");
         other = store.AddApp(second.Id, new string('名', 40), new string('X', 32), url);
         Require(store.GetApps(first.Id).SequenceEqual([one, removed]), "应用按工作台独立排列");
+        Require(store.CountApps(first.Id) == 2 && store.CountApps(second.Id) == 1, "删除确认仅统计目标工作台的应用");
         store.UpdateApp(one.Id, " 报表 ", "disk", " " + url + " ");
         one = one with { Name = "报表", Icon = "disk", Url = url };
         Throws<ArgumentException>(() => store.UpdateApp(one.Id, "报表", "disk", "data:text/html,test"));
@@ -131,6 +133,7 @@ void BoardTests(string directory)
         Require(store.GetApps(first.Id).Single() == one, "中文链接、参数和片段持久化");
         store.DeleteBoard(first.Id);
         Require(store.LastBoardId == null && store.GetApps(first.Id).Count == 0, "删除工作台清除选中状态并级联删除应用");
+        Require(store.CountApps(first.Id) == 0 && store.CountApps(second.Id) == 1, "删除后保留其他工作台的应用数量");
         Require(store.GetApps(second.Id).Single() == other, "另一工作台未受级联删除影响");
         Throws<InvalidOperationException>(() => store.DeleteApp(one.Id));
         Throws<InvalidOperationException>(() => store.RenameBoard(first.Id, "已删"));

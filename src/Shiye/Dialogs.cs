@@ -94,12 +94,25 @@ public partial class MainWindow
         var error = ErrorLine(Form);
         name.TextChanged += (_, _) => error.Visibility = Visibility.Collapsed;
         Actions(editing == null ? "创建" : "保存", () => SaveBoard(editing, name.Text, error),
-            editing == null ? null : () => Confirm("删除工作台", $"确定删除「{editing.Name}」和其中的 {store.GetApps(editing.Id).Count} 个应用入口？此操作无法撤销。", "确认删除", () =>
-            {
-                store.DeleteBoard(editing.Id); Dashboard(); Toast("工作台已删除");
-            }));
+            editing == null ? null : () => ConfirmDeleteBoard(editing));
         name.SelectAll();
         FocusLater(name);
+    }
+
+    void ConfirmDeleteBoard(Board deleting)
+    {
+        int count;
+        try { count = store.CountApps(deleting.Id); }
+        catch (Exception ex) { Toast(Explain(ex)); return; }
+        string impact = count == 0 ? "该工作台中没有应用。" : $"其中的 {count} 个应用入口也会被删除，已打开的网页不受影响。";
+        Confirm("删除工作台", $"确定删除工作台「{deleting.Name}」吗？\n{impact}此操作无法撤销。", "确认删除", () =>
+        {
+            var filter = board?.Id == deleting.Id ? null : search?.Text;
+            store.DeleteBoard(deleting.Id);
+            Dashboard();
+            if (search != null && filter != null) search.Text = filter;
+            Toast($"已删除工作台「{deleting.Name}」");
+        });
     }
 
     string? ChooseIconFile()

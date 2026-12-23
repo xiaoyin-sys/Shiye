@@ -104,7 +104,7 @@ public partial class MainWindow
                 }
             }
             var choose = Ui.Button(item, () => Dashboard(b.Id)).Label(b.Name);
-            choose.ToolTip = boards.Count > 1 ? b.Name + "\n按住拖动排序，或右键移到最上方" : b.Name;
+            choose.ToolTip = b.Name + (boards.Count > 1 ? "\n按住拖动排序，右键管理工作台" : "\n右键管理工作台");
             choose.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             choose.Padding = new Thickness(9, 0, 14, 0);
             var rename = new MenuItem { Header = "重命名" };
@@ -112,6 +112,10 @@ public partial class MainWindow
             choose.ContextMenu = new ContextMenu { Items = { rename } };
             if (active) choose.Background = Paint("#EFEDFF");
             nav.AddBoard(choose, b, active, boards.Count > 1);
+            var remove = new MenuItem { Header = "删除工作台", Foreground = Paint("#BD354E") };
+            remove.Click += (_, _) => ConfirmDeleteBoard(b);
+            choose.ContextMenu.Items.Add(new Separator());
+            choose.ContextMenu.Items.Add(remove);
         }
         return side;
     }
@@ -141,12 +145,18 @@ public partial class MainWindow
         title.HorizontalAlignment = HorizontalAlignment.Left;
         title.Margin = new(0, 0, 12, 0);
         Text(current.Name, 27, Ink, true).Cell(title, 0).ToolTip = current.Name;
-        var rename = Row();
-        Symbol("\xE70F", 14).Place(rename);
-        Text("重命名", 13, Muted).Gap(6).Place(rename);
-        var edit = Ui.Button(rename, () => BoardDialog(current)).Label("重命名").Gap(9, 3).Cell(title, 1);
-        edit.Padding = new(8, 6, 8, 6);
-        edit.ToolTip = "重命名或删除当前工作台";
+        var controls = Row().Gap(9, 3).Cell(title, 1);
+        void BoardAction(string icon, string caption, Action action)
+        {
+            var content = Row();
+            Symbol(icon, 14).Place(content);
+            Text(caption, 13, Muted).Gap(6).Place(content);
+            var button = Ui.Button(content, action).Label(caption).Place(controls);
+            button.Padding = new(8, 6, 8, 6);
+            button.ToolTip = caption + "「" + current.Name + "」";
+        }
+        BoardAction("\xE70F", "重命名", () => BoardDialog(current));
+        BoardAction("\xE74D", "删除工作台", () => ConfirmDeleteBoard(current));
         ActionButton("\xE710", "新增应用", () => AppDialog()).Cell(bar, 1).ToolTip = "新增应用  Ctrl+N";
         var tools = Columns(-1, 0).Place(top, 24);
         var count = Text("全部应用", 15, Ink, true).Cell(tools, 0);
