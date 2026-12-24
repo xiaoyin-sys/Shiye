@@ -5,6 +5,8 @@ namespace Shiye.Core;
 public record Board(string Id, string Name)
 {
     public long IconIndex { get; init; }
+    public string TagText { get; init; } = "";
+    public string TagColor { get; init; } = "red";
 }
 public record AppEntry(string Id, string BoardId, string Name, string Icon, string Url);
 
@@ -29,11 +31,14 @@ public sealed partial class LocalStore : IDisposable
         try
         {
             _db.Open();
+            using var transaction = _db.BeginTransaction();
             using var schema = Command("""
                 PRAGMA secure_delete = ON;
                 CREATE TABLE IF NOT EXISTS boards (
                     id TEXT NOT NULL PRIMARY KEY,
-                    name TEXT NOT NULL
+                    name TEXT NOT NULL,
+                    tag_text TEXT NOT NULL DEFAULT '',
+                    tag_color TEXT NOT NULL DEFAULT 'red'
                 );
                 CREATE TABLE IF NOT EXISTS board_order (
                     icon_id INTEGER PRIMARY KEY,
@@ -76,11 +81,33 @@ public sealed partial class LocalStore : IDisposable
                 );
                 """);
             schema.ExecuteNonQuery();
+            UpgradeBoardTags();
+            transaction.Commit();
         }
         catch
         {
             _db.Dispose();
             throw;
+        }
+    }
+
+    // Add columns in place so existing board IDs, icon indices and positions are untouched.
+    private void UpgradeBoardTags()
+    {
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var info = Command("PRAGMA table_info(boards)"))
+        using (var rows = info.ExecuteReader())
+            while (rows.Read()) columns.Add(rows.GetString(1));
+
+        if (!columns.Contains("tag_text"))
+        {
+            using var add = Command("ALTER TABLE boards ADD COLUMN tag_text TEXT NOT NULL DEFAULT ''");
+            add.ExecuteNonQuery();
+        }
+        if (!columns.Contains("tag_color"))
+        {
+            using var add = Command("ALTER TABLE boards ADD COLUMN tag_color TEXT NOT NULL DEFAULT 'red'");
+            add.ExecuteNonQuery();
         }
     }
 
@@ -103,18 +130,33 @@ public sealed partial class LocalStore : IDisposable
 
     public IReadOnlyList<Board> GetBoards() =>
         ReadRows("""
-            SELECT id, name, icon_id - 1 FROM boards JOIN board_order ON board_id = id
+            SELECT id, name, icon_id - 1, tag_text, tag_color FROM boards JOIN board_order ON board_id = id
             ORDER BY position IS NULL, position, icon_id
-            """, row => new Board(row.GetString(0), row.GetString(1)) { IconIndex = row.GetInt64(2) });
+            """, row => new Board(row.GetString(0), row.GetString(1))
+            {
+                IconIndex = row.GetInt64(2), TagText = row.GetString(3), TagColor = row.GetString(4)
+            });
 
-    public Board AddBoard(string name)
+    internal static (string Text, string Color) CheckBoardTag(string? text, string? color)
     {
-        var board = new Board(Guid.NewGuid().ToString("N"), Clean(name, "工作台名称", 24));
+        if (string.IsNullOrWhiteSpace(text)) return ("", "red");
+        if (color is not ("red" or "orange" or "green" or "blue" or "purple" or "pink"))
+            throw new ArgumentException("请选择有效的工作台标签颜色。");
+        return (Clean(text, "工作台标签", 12), color);
+    }
+
+    public Board AddBoard(string name, string tagText = "", string tagColor = "red")
+    {
+        var tag = CheckBoardTag(tagText, tagColor);
+        var board = new Board(Guid.NewGuid().ToString("N"), Clean(name, "工作台名称", 24))
+        {
+            TagText = tag.Text, TagColor = tag.Color
+        };
         return ReadRows("""
-            INSERT INTO boards(id, name) VALUES ($id, $name);
+            INSERT INTO boards(id, name, tag_text, tag_color) VALUES ($id, $name, $text, $color);
             SELECT icon_id - 1 FROM board_order WHERE board_id = $id
             """, row => board with { IconIndex = row.GetInt64(0) },
-            ("$id", board.Id), ("$name", board.Name)).Single();
+            ("$id", board.Id), ("$name", board.Name), ("$text", tag.Text), ("$color", tag.Color)).Single();
     }
 
     public void MoveBoard(string id, int newIndex)
@@ -151,6 +193,13 @@ public sealed partial class LocalStore : IDisposable
     public void RenameBoard(string id, string name) =>
         Change("UPDATE boards SET name = $name WHERE id = $id",
             ("$name", Clean(name, "工作台名称", 24)), ("$id", id));
+
+    public void UpdateBoard(string id, string name, string tagText, string tagColor)
+    {
+        var tag = CheckBoardTag(tagText, tagColor);
+        Change("UPDATE boards SET name = $name, tag_text = $text, tag_color = $color WHERE id = $id",
+            ("$name", Clean(name, "工作台名称", 24)), ("$text", tag.Text), ("$color", tag.Color), ("$id", id));
+    }
 
     public void DeleteBoard(string id) =>
         Change("DELETE FROM boards WHERE id = $id", ("$id", id));

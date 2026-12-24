@@ -12,6 +12,8 @@ try
     BoardOrderTests(Path.Combine(temp.FullName, "工作台排序"));
     MoveTests(Path.Combine(temp.FullName, "应用移动和本地图标"));
     HotkeyTests(Path.Combine(temp.FullName, "快捷键"));
+    TagChecks.Run(Path.Combine(temp.FullName, "标签"), Require);
+    TransferChecks.Run(Path.Combine(temp.FullName, "迁移"), Require);
     CredentialTests(Path.Combine(temp.FullName, "凭据测试"));
     Console.WriteLine($"PASS: {checks} Shiye.Core checks.");
 }

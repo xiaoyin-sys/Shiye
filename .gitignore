@@ -9,3 +9,5 @@ dist/
 *.pdb
 *.log
 *.tmp
+*.shiye
+*.shiye.tmp

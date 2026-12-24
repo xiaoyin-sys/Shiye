@@ -12,7 +12,7 @@ using Shiye;
 using Shiye.Browser;
 using Shiye.Core;
 
-static class Program
+static partial class Program
 {
     static readonly string folder = Path.Combine(Path.GetTempPath(), "Shiye-UI-" + Guid.NewGuid().ToString("N"));
     static readonly string output = Path.Combine(Environment.CurrentDirectory, "artifacts", "screens");
@@ -114,6 +114,8 @@ static class Program
             CheckScrollingSort();
             CheckBoardDeletion();
             CheckTrayAndShortcuts();
+            CheckTags();
+            CheckTransfers();
             Console.WriteLine($"Desktop smoke test passed with {checks} assertions");
             return 0;
         }

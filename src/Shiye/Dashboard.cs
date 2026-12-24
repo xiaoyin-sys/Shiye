@@ -53,6 +53,7 @@ public partial class MainWindow
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             button.Height = 38; button.Padding = new(8, 0, 12, 0);
         }
+        Setting("\xE8B7", "导入与导出", TransferDialog);
         Setting("\xE765", "快捷键设置", () => ShortcutSettings());
         Setting("\xE713", "浏览器设置", () => Settings());
         var info = Columns(26, -1).Gap(12, 4, 6, 18).Place(footer);
@@ -98,7 +99,15 @@ public partial class MainWindow
             var item = Columns(26, -1, 0);
             string color = active ? Accent : Muted;
             Symbol(shapes[b.IconIndex % shapes.Length], 17, color).Cell(item, 0);
-            Text(b.Name, 14, active ? Accent : Ink, active).Gap(9, 0, 4).Cell(item, 1);
+            var caption = Text(b.Name, 14, active ? Accent : Ink, active).Gap(9, 0, 4).Cell(item, 1);
+            if (b.TagText.Length > 0)
+            {
+                item.Height = 42;
+                caption.VerticalAlignment = VerticalAlignment.Top;
+                caption.Margin = new(9, 2, 4, 0);
+                var badge = TagBadge(b.TagText, b.TagColor, small: true).Gap(0, 0, 5, 2).Cell(item, 1);
+                badge.VerticalAlignment = VerticalAlignment.Bottom;
+            }
             if (boards.Count > 1)
             {
                 var grip = new UniformGrid { Columns = 2, Rows = 3, Height = 18, Width = 12,
@@ -110,12 +119,15 @@ public partial class MainWindow
                 }
             }
             var choose = Ui.Button(item, () => Dashboard(b.Id)).Label(b.Name);
-            choose.ToolTip = b.Name + (boards.Count > 1 ? "\n按住拖动排序，右键管理工作台" : "\n右键管理工作台");
+            choose.ToolTip = b.Name + (b.TagText.Length == 0 ? "" : " · " + b.TagText) +
+                (boards.Count > 1 ? "\n按住拖动排序，右键管理工作台" : "\n右键管理工作台");
             choose.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             choose.Padding = new Thickness(9, 0, 14, 0);
             var rename = new MenuItem { Header = "重命名" };
             rename.Click += (_, _) => BoardDialog(b);
-            choose.ContextMenu = new ContextMenu { Items = { rename } };
+            var label = new MenuItem { Header = "设置标签" };
+            label.Click += (_, _) => BoardDialog(b, focusTag: true);
+            choose.ContextMenu = new ContextMenu { Items = { rename, label } };
             if (active) choose.Background = Paint("#EFEDFF");
             nav.AddBoard(choose, b, active, boards.Count > 1);
             var remove = new MenuItem { Header = "删除工作台", Foreground = Paint("#BD354E") };
@@ -137,6 +149,9 @@ public partial class MainWindow
         var field = Field("工作台名称", "例如，日常办公", 24).Place(card, 8);
         var error = ErrorLine(card);
         defaultAction = pageAction = Ui.Button("创建工作台", () => SaveBoard(null, field.Text, error), "Primary").Place(card, 20);
+        var import = Ui.Button("导入工作台", BeginImport).Place(card, 8);
+        import.Foreground = Paint(Accent);
+        import.ToolTip = "从另一台电脑导出的 .shiye 文件恢复工作台";
         FocusLater(field);
         return new ScrollViewer { Content = card, VerticalContentAlignment = VerticalAlignment.Center, Margin = new(0, 42, 0, 10) };
     }
@@ -152,17 +167,24 @@ public partial class MainWindow
         title.Margin = new(0, 0, 12, 0);
         Text(current.Name, 27, Ink, true).Cell(title, 0).ToolTip = current.Name;
         var controls = Row().Gap(9, 3).Cell(title, 1);
-        void BoardAction(string icon, string caption, Action action)
+        TextBlock BoardAction(string icon, string caption, Action action)
         {
             var content = Row();
             Symbol(icon, 14).Place(content);
-            Text(caption, 13, Muted).Gap(6).Place(content);
+            var label = Text(caption, 13, Muted).Gap(6).Place(content);
             var button = Ui.Button(content, action).Label(caption).Place(controls);
             button.Padding = new(8, 6, 8, 6);
             button.ToolTip = caption + "「" + current.Name + "」";
+            return label;
         }
-        BoardAction("\xE70F", "重命名", () => BoardDialog(current));
-        BoardAction("\xE74D", "删除工作台", () => ConfirmDeleteBoard(current));
+        var renameLabel = BoardAction("\xE70F", "重命名", () => BoardDialog(current));
+        BoardAction("\xE8EC", "设置标签", () => BoardDialog(current, focusTag: true));
+        var deleteLabel = BoardAction("\xE74D", "删除工作台", () => ConfirmDeleteBoard(current));
+        bar.SizeChanged += (_, _) =>
+        {
+            renameLabel.Visibility = deleteLabel.Visibility =
+                bar.ActualWidth < 620 ? Visibility.Collapsed : Visibility.Visible;
+        };
         ActionButton("\xE710", "新增应用", () => AppDialog()).Cell(bar, 1).ToolTip = "新增应用  Ctrl+N";
         var tools = Columns(-1, 0).Place(top, 24);
         var count = Text("全部应用", 15, Ink, true).Cell(tools, 0);
@@ -178,6 +200,11 @@ public partial class MainWindow
         var grid = new UniformGrid { Columns = 3, VerticalAlignment = VerticalAlignment.Top };
         var scroll = new ScrollViewer { Content = grid, Margin = new(-7, 0, -7, 0) };
         scroll.SizeChanged += (_, _) => grid.Columns = Math.Max(2, (int)Math.Floor(scroll.ActualWidth / 195));
+        if (current.TagText.Length > 0)
+        {
+            var badge = TagBadge(current.TagText, current.TagColor).Place(outer, 6);
+            DockPanel.SetDock(badge, Dock.Bottom);
+        }
         var area = new Grid().Place(outer);
         scroll.Place(area);
         var empty = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new(10, 10, 10, 26) }.Place(area);

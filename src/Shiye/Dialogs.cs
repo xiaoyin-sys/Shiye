@@ -74,31 +74,36 @@ public partial class MainWindow
         defaultAction = null;
     }
 
-    void SaveBoard(Board? editing, string name, TextBlock error)
+    void SaveBoard(Board? editing, string name, TextBlock error, string tagText = "", string tagColor = "red")
     {
         try
         {
-            if (editing == null) Dashboard(store.AddBoard(name).Id);
+            if (editing == null) Dashboard(store.AddBoard(name, tagText, tagColor).Id);
             else
             {
-                store.RenameBoard(editing.Id, name);
+                var filter = search?.Text;
+                store.UpdateBoard(editing.Id, name, tagText, tagColor);
                 Dashboard(board?.Id);
+                if (search != null && filter != null) search.Text = filter;
             }
-            Toast(editing == null ? "工作台已创建" : "工作台名称已更新");
+            Toast(editing == null ? "工作台已创建" : "工作台已更新");
         }
         catch (Exception ex) { Fail(error, Explain(ex)); }
     }
-    void BoardDialog(Board? editing = null)
+    void BoardDialog(Board? editing = null, bool focusTag = false)
     {
-        Dialog(editing == null ? "新建工作台" : "重命名工作台");
+        Dialog(editing == null ? "新建工作台" : "编辑工作台");
         Text("工作台名称", 14, Ink, true).Place(Form, 22);
         var name = Field("工作台名称", "例如，项目管理", 24, editing?.Name ?? "").Place(Form, 8);
+        var tag = TagEditor(editing?.TagText ?? "", editing?.TagColor ?? "red");
         var error = ErrorLine(Form);
         name.TextChanged += (_, _) => error.Visibility = Visibility.Collapsed;
-        Actions(editing == null ? "创建" : "保存", () => SaveBoard(editing, name.Text, error),
+        tag.Text.TextChanged += (_, _) => error.Visibility = Visibility.Collapsed;
+        Actions(editing == null ? "创建" : "保存", () => SaveBoard(editing, name.Text, error, tag.Text.Text, tag.Color()),
             editing == null ? null : () => ConfirmDeleteBoard(editing));
-        name.SelectAll();
-        FocusLater(name);
+        var field = focusTag ? tag.Text : name;
+        field.SelectAll();
+        FocusLater(field);
     }
 
     void ConfirmDeleteBoard(Board deleting)

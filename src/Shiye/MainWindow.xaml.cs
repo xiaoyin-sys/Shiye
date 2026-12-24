@@ -92,6 +92,7 @@ public partial class MainWindow : Window
     }
     void OnKeys(object sender, KeyEventArgs e)
     {
+        if (transferring) { e.Handled = true; return; }
         if (RecordShortcut(e)) return;
         if (Mouse.Captured is Button { Tag: Board } row)
         {

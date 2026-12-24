@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>拾页</Product>
     <Description>拾页 · 个人工作台</Description>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <!-- Only the notification-area icon and menu use WinForms. WPF owns DPI and startup. -->
