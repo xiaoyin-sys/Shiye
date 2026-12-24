@@ -49,11 +49,13 @@ public partial class MainWindow : Window
             else hotkeys = PreviewHotkeys?.Invoke(ShortcutTriggered);
             if (store.TryResume()) Dashboard();
             else Account();
+            CleanDeletedProfiles();
             statusTimer.Start();
         };
         Closed += (_, _) =>
         {
             closing = true; notification.Stop(); statusTimer.Stop();
+            CloseAllPages();
             hotkeys?.Dispose();
             session.Cancel(); session.Dispose(); browser.Dispose(); store.Dispose();
         };
@@ -101,6 +103,7 @@ public partial class MainWindow : Window
             return;
         }
         var modal = Shade.Visibility == Visibility.Visible;
+        if (!modal && HandleWebKeys(e)) return;
         if (e.Key == Key.Escape)
         {
             if (e.OriginalSource is ComboBox { IsDropDownOpen: true }) return;
@@ -251,6 +254,7 @@ public partial class MainWindow : Window
         try
         {
             store.Logout();
+            CloseAllPages();
             session.Cancel(); session.Dispose(); session = new();
             opening.Clear();
             Dismiss();

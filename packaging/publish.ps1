@@ -10,7 +10,7 @@ foreach ($name in 'Shiye.Bridge','Shiye') {
     & dotnet publish (Join-Path $project "src\$name\$name.csproj") @flags
     if ($LASTEXITCODE -ne 0) { throw "Could not publish $name." }
 }
-foreach ($name in 'Shiye.exe','Shiye.Bridge.exe','Shiye.Bridge.dll','Shiye.dll','extension\manifest.json','coreclr.dll','PresentationFramework.dll','System.Windows.Forms.dll') {
+foreach ($name in 'Shiye.exe','Shiye.Bridge.exe','Shiye.Bridge.dll','Shiye.dll','extension\manifest.json','coreclr.dll','PresentationFramework.dll','System.Windows.Forms.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll','WebView2Loader.dll') {
     if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) { throw "Missing $name" }
 }
 Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $stage

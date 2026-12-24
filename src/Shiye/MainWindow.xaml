@@ -10,7 +10,12 @@
   </WindowChrome.WindowChrome>
   <Grid x:Name="Shell" ClipToBounds="True" Background="White">
     <ContentControl x:Name="Surface" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Focusable="False"/>
-    <Grid Height="40" Background="Transparent" MouseLeftButtonDown="DragTitle" VerticalAlignment="Top">
+    <DockPanel x:Name="WebPanel" Visibility="Collapsed" Margin="0,46,0,0" Background="White">
+      <ContentControl x:Name="NavigationBar" DockPanel.Dock="Top" HorizontalContentAlignment="Stretch" Focusable="False"/>
+      <Grid x:Name="WebPages" ClipToBounds="True"/>
+    </DockPanel>
+    <Grid x:Name="WindowHeader" Height="46" Background="Transparent" MouseLeftButtonDown="DragTitle" VerticalAlignment="Top">
+      <ContentControl x:Name="TabStrip" Margin="0,0,155,0" Focusable="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2,3,0">
         <Button x:Name="HideButton" ToolTip="最小化" FontFamily="Segoe MDL2 Assets" FontSize="11" Width="44" Height="32" Content="&#xE921;" Click="Minimize"/>
         <Button x:Name="SizeButton" ToolTip="最大化" FontFamily="Segoe MDL2 Assets" FontSize="11" Width="44" Height="32" Content="&#xE922;" Click="Maximize"/>

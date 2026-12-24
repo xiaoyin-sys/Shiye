@@ -136,6 +136,8 @@ static partial class Program
         Check(store.GetAppHotkeys().Count == 1 && store.GetAppHotkeys()[copied.Id] == shortcut);
         Check(bindings.Keys.Count == 2 && bindings.Keys[copied.Id] == shortcut);
         Check(store.Username == "小周" && store.Browser == "chrome" && store.LauncherHotkey == "Ctrl+Alt+L");
+        Check(copied.OpenMode == OpenMode.Inherit && store.DefaultOpenMode == OpenMode.Internal);
+        store.DefaultOpenMode = OpenMode.External;
         bindings.Fire(copied.Id);
         Wait(() => opened != null);
         Check(opened == ("chrome", copied.Id, original.Url));

@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("拾页安装程序")]
 [assembly: AssemblyProduct("拾页")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
 
 internal static class Setup
 {
@@ -238,7 +238,7 @@ internal static class Setup
             using (var key = Registry.CurrentUser.CreateSubKey(Key))
             {
                 key.SetValue("DisplayName", "拾页");
-                key.SetValue("DisplayVersion", "1.4.0");
+                key.SetValue("DisplayVersion", "1.5.0");
                 key.SetValue("InstallLocation", Home);
                 key.SetValue("DisplayIcon", App);
                 key.SetValue("UninstallString", "\"" + Path.Combine(Home, Uninstaller) + "\"");
@@ -308,11 +308,11 @@ internal sealed class SetupWindow : Form
 
         Controls.Add(new PictureBox { Image = Icon.ToBitmap(), Bounds = new Rectangle(32, 28, 32, 32) });
         Line("拾页", 73, 24, 100, 40, Ink, 16, true);
-        Line("Windows  x64     /     1.4.0", 275, 25, 209, 38, Grey, 9, false).TextAlign = ContentAlignment.MiddleRight;
+        Line("Windows  x64     /     1.5.0", 275, 25, 209, 38, Grey, 9, false).TextAlign = ContentAlignment.MiddleRight;
         title = Line(removing ? "确认卸载拾页？" : updating ? "更新拾页" : "安装个人工作台",
             30, 87, 456, 40, Ink, 16, true);
         detail = Line(removing ? "将移除程序和桌面快捷方式，保留本机账号及工作台数据。"
-                        : updating ? "请先退出拾页，暂时停用「拾页 · 工作台助手」。更新会保留本机账号和工作台数据，完成后请重新启用扩展。"
+                        : updating ? "请先从托盘退出拾页。如果已安装「拾页 · 工作台助手」，请暂时停用扩展。更新会保留本机账号和工作台数据。"
                         : "仅为当前 Windows 用户安装，并在桌面创建快捷方式。",
             32, 129, 452, 58, Grey, 10, false);
         detail.TextAlign = ContentAlignment.TopLeft;
@@ -376,8 +376,8 @@ internal sealed class SetupWindow : Form
             title.Text = Setup.Removing ? "拾页已卸载" : updating ? "更新完成" : "安装完成";
             detail.Text = Setup.Removing
                 ? "本机账号和工作台数据已保留。如已安装「拾页 · 工作台助手」，请在浏览器的扩展管理页移除。"
-                : updating ? "启动拾页后，请在浏览器中重新启用「拾页 · 工作台助手」。"
-                : "在拾页的「浏览器设置」中按提示安装 Chrome 或 Edge 扩展，再次点击应用即可切回已打开的标签页。";
+                : updating ? "首次升级后默认在拾页内打开应用。需要外部浏览器时，请重新启用扩展，并在「浏览器设置」中选择。"
+                : "默认在拾页内打开应用，无需扩展。如需使用 Chrome 或 Edge，请前往「浏览器设置」配置扩展。";
             action.Text = Setup.Removing ? "完成" : "启动拾页";
             cancel.Text = "关闭";
             cancel.Visible = !Setup.Removing;

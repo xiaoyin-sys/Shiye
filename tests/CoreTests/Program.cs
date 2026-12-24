@@ -11,6 +11,7 @@ try
     BoardTests(Path.Combine(temp.FullName, "工作台测试"));
     BoardOrderTests(Path.Combine(temp.FullName, "工作台排序"));
     MoveTests(Path.Combine(temp.FullName, "应用移动和本地图标"));
+    OpenModeTests(Path.Combine(temp.FullName, "打开方式与工作台清理"));
     HotkeyTests(Path.Combine(temp.FullName, "快捷键"));
     TagChecks.Run(Path.Combine(temp.FullName, "标签"), Require);
     TransferChecks.Run(Path.Combine(temp.FullName, "迁移"), Require);
@@ -46,6 +47,7 @@ void AccountTests(string directory)
         Throws<InvalidOperationException>(() => store.Register("李四", password, true));
         Require(store.GetBoards().Count == 0 && store.LastBoardId == null, "首次登录时没有工作台");
         Require(store.Browser == "chrome", "默认浏览器");
+        Require(store.DefaultOpenMode == OpenMode.Internal, "新账号默认以内置浏览器打开");
     }
     using (var store = new LocalStore(directory))
     {
@@ -276,6 +278,123 @@ void MoveTests(string directory)
             "删除原工作台、重启后，目标工作台保留应用和图片");
         store.UpdateApp(report.Id, report.Name, "disk", report.Url);
         Require(store.GetApps(target.Id).Last() == report with { Icon = "disk" }, "恢复内置图标保留其余字段");
+    }
+}
+
+void OpenModeTests(string directory)
+{
+    // Open a pre-1.5 database with a real fixture account and an existing app.
+    Directory.CreateDirectory(directory);
+    var database = new SqliteConnectionStringBuilder
+    {
+        DataSource = Path.Combine(directory, "shiye.db"), Pooling = false
+    }.ToString();
+    const string original = "11111111111111111111111111111111", url = "https://example.org/";
+    using (var db = new SqliteConnection(database))
+    {
+        db.Open();
+        using var seed = db.CreateCommand();
+        seed.CommandText = """
+            CREATE TABLE boards(id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL,
+                tag_text TEXT NOT NULL DEFAULT '', tag_color TEXT NOT NULL DEFAULT 'red');
+            CREATE TABLE apps(id TEXT NOT NULL PRIMARY KEY, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, icon TEXT NOT NULL, url TEXT NOT NULL);
+            CREATE TABLE account(id INTEGER PRIMARY KEY, username TEXT NOT NULL, salt BLOB NOT NULL,
+                rounds INTEGER NOT NULL, password_hash BLOB NOT NULL, session_blob BLOB, session_hash BLOB,
+                browser TEXT NOT NULL DEFAULT 'chrome', last_board_id TEXT REFERENCES boards(id) ON DELETE SET NULL);
+            INSERT INTO boards VALUES ($board, '原工作台', '重要', 'purple');
+            INSERT INTO apps VALUES ('app', $board, '报表', 'chart', $url);
+            INSERT INTO account VALUES (1, '测试', $salt, 600000, $hash, NULL, NULL, 'edge', $board);
+            """;
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        seed.Parameters.AddWithValue("$board", original);
+        seed.Parameters.AddWithValue("$url", url);
+        seed.Parameters.AddWithValue("$salt", salt);
+        seed.Parameters.AddWithValue("$hash", Rfc2898DeriveBytes.Pbkdf2("Work&123", salt, 600_000, HashAlgorithmName.SHA256, 32));
+        seed.ExecuteNonQuery();
+    }
+
+    Board other;
+    AppEntry app;
+    using (var store = new LocalStore(Path.GetRelativePath(Environment.CurrentDirectory, directory)))
+    {
+        Require(Path.IsPathFullyQualified(store.DataDirectory) && store.DataDirectory == Path.GetFullPath(directory),
+            "WebView 数据目录使用数据库所在的绝对路径");
+        Throws<InvalidOperationException>(() => _ = store.DefaultOpenMode);
+        Throws<InvalidOperationException>(() => store.SetOpenSettings(OpenMode.External, "chrome"));
+        Throws<InvalidOperationException>(() => store.SetAppOpenMode("app", OpenMode.Internal));
+        Throws<InvalidOperationException>(() => store.GetApp("app"));
+        Require(store.Login("测试", "Work&123", true) && store.DefaultOpenMode == OpenMode.Internal
+            && store.Browser == "edge" && store.LastBoardId == original && store.GetBoards().Single().TagText == "重要",
+            "旧账号升级默认内置，保留浏览器、选中工作台和标签");
+        app = new AppEntry("app", original, "报表", "chart", url);
+        Require(store.GetApp("app") == app && app.OpenMode == OpenMode.Inherit, "旧应用默认跟随全局");
+
+        const OpenMode invalid = (OpenMode)99;
+        Throws<ArgumentException>(() => store.DefaultOpenMode = OpenMode.Inherit);
+        Throws<ArgumentException>(() => store.DefaultOpenMode = invalid);
+        Throws<ArgumentException>(() => store.SetOpenSettings(OpenMode.External, "invalid"));
+        Throws<ArgumentException>(() => store.SetOpenSettings(OpenMode.Inherit, "chrome"));
+        Throws<ArgumentException>(() => store.AddApp(original, "错误", "box", url, invalid));
+        Throws<ArgumentException>(() => store.SetAppOpenMode(app.Id, invalid));
+        Throws<ArgumentException>(() => store.UpdateApp(app.Id, "修改", "box", url, invalid));
+        Throws<InvalidOperationException>(() => store.SetAppOpenMode("missing", OpenMode.Internal));
+        Require(store.DefaultOpenMode == OpenMode.Internal && store.Browser == "edge"
+            && store.GetApps(original).Single() == app, "非法设置不会部分写入");
+        store.SetOpenSettings(OpenMode.External, "chrome");
+        other = store.AddBoard("新工作台");
+        var added = store.AddApp(original, "采购", "grid", url, OpenMode.Internal);
+        Require(added.OpenMode == OpenMode.Internal && store.FindApp(added.Id) == added
+            && store.AddApp(original, "库存", "grid", url).OpenMode == OpenMode.Inherit,
+            "创建应用可以独立指定打开方式或跟随全局");
+
+        store.SetAppOpenMode(app.Id, OpenMode.Internal);
+        store.UpdateApp(app.Id, "新报表", "grid", url);
+        store.UpdateApp(app.Id, other.Id, "新报表", "grid", url);
+        store.SaveApp(app.Id, null, "新报表", "grid", url + "a");
+        app = app with { BoardId = other.Id, Name = "新报表", Icon = "grid", Url = url + "a", OpenMode = OpenMode.Internal };
+        Require(store.GetApp(app.Id) == app, "旧版编辑和跨工作台移动保留打开方式");
+        store.UpdateApp(app.Id, app.Name, app.Icon, app.Url, OpenMode.External);
+        Require(store.GetApp(app.Id)?.OpenMode == OpenMode.External, "编辑应用时可切换为外部浏览器");
+        store.SaveApp(app.Id, null, app.Name, app.Icon, app.Url, OpenMode.Inherit);
+        Require(store.GetApp(app.Id)?.OpenMode == OpenMode.Inherit, "应用可恢复跟随全局");
+        store.UpdateApp(app.Id, other.Id, app.Name, app.Icon, app.Url, OpenMode.Internal);
+        Throws<InvalidOperationException>(() => store.UpdateApp(app.Id, "missing", "无效", "box", url, OpenMode.External));
+        Require(store.GetApps(other.Id).Single() == app, "修改失败时不改动打开方式和其他字段");
+        store.DeleteBoard(original);
+        Require(store.GetApp(added.Id) == null && store.PendingProfileDeletions().SequenceEqual([original]),
+            "删除工作台同步记录待清理标识");
+    }
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.PendingProfileDeletions().SequenceEqual([original]), "重启后登录前可继续清理已删除的工作台");
+        Throws<ArgumentException>(() => store.MarkProfileDeleted(@"..\private"));
+        store.MarkProfileDeleted(original);
+        store.MarkProfileDeleted(original);
+        Require(store.PendingProfileDeletions().Count == 0, "成功清理后重复确认无副作用");
+        Require(store.TryResume() && store.DefaultOpenMode == OpenMode.External && store.Browser == "chrome"
+            && store.GetApp(app.Id) == app, "重启保留全局设置和应用独立配置");
+        using var db = new SqliteConnection(database);
+        db.Open();
+        using var seed = db.CreateCommand();
+        seed.CommandText = """
+            INSERT INTO boards(id, name) VALUES ('..\private', '非法旧标识');
+            INSERT INTO pending_profile_deletions(board_id) VALUES ($live);
+            """;
+        seed.Parameters.AddWithValue("$live", other.Id);
+        seed.ExecuteNonQuery();
+        store.DeleteBoard(@"..\private");
+        Require(store.PendingProfileDeletions().Count == 0, "非法目录和仍存在的工作台不会交给清理程序");
+        store.MarkProfileDeleted(other.Id);
+        using var trigger = db.CreateCommand();
+        trigger.CommandText = """
+            CREATE TRIGGER fail_cleanup BEFORE INSERT ON pending_profile_deletions
+            BEGIN SELECT RAISE(ABORT, '模拟队列写入失败'); END;
+            """;
+        trigger.ExecuteNonQuery();
+        Throws<InvalidOperationException>(() => store.DeleteBoard(other.Id));
+        Require(store.GetBoards().Single() == other && store.GetApp(app.Id) == app,
+            "写入清理任务失败时工作台和应用一起回滚");
     }
 }
 

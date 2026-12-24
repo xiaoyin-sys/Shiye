@@ -67,7 +67,11 @@ public partial class MainWindow
         var button = Actions(label, () =>
         {
             try { action(); }
-            catch (Exception ex) { Fail(error, Explain(ex)); }
+            catch (Exception ex)
+            {
+                if (preview) Console.Error.WriteLine(ex);
+                Fail(error, Explain(ex));
+            }
         });
         if (label == "确认删除") button.Background = Paint("#C73D55");
         // A destructive confirmation always requires a new, deliberate action.
@@ -111,11 +115,16 @@ public partial class MainWindow
         int count;
         try { count = store.CountApps(deleting.Id); }
         catch (Exception ex) { Toast(Explain(ex)); return; }
-        string impact = count == 0 ? "该工作台中没有应用。" : $"其中的 {count} 个应用入口也会被删除，已打开的网页不受影响。";
+        int pages = WebTabCount(deleting.Id);
+        string impact = count == 0 ? "该工作台中没有应用。" : $"将删除 {count} 个应用入口。";
+        impact += $"\n将关闭 {pages} 个拾页内的标签页，清除此工作台的网站登录状态和缓存。";
+        if (pages > 0) impact += "请先保存未完成的内容。";
         Confirm("删除工作台", $"确定删除工作台「{deleting.Name}」吗？\n{impact}此操作无法撤销。", "确认删除", () =>
         {
             var filter = board?.Id == deleting.Id ? null : search?.Text;
             store.DeleteBoard(deleting.Id);
+            CloseBoardPages(deleting.Id);
+            CleanDeletedProfiles();
             Dashboard();
             if (search != null && filter != null) search.Text = filter;
             Toast($"已删除工作台「{deleting.Name}」");
@@ -158,6 +167,22 @@ public partial class MainWindow
         ToolTipService.SetShowOnDisabled(destination, true);
         Text("应用链接", 14, Ink, true).Place(Form, 16);
         var link = Field("应用链接", "https://example.com", 8192, editing?.Url ?? "").Place(Form, 7);
+        var modeHeader = Columns(-1, 0).Place(Form, 16);
+        Text("打开方式", 14, Ink, true).Cell(modeHeader, 0);
+        var hint = Text("", 12, Muted).Cell(modeHeader, 1);
+        var mode = editing?.OpenMode ?? OpenMode.Inherit;
+        var global = store.DefaultOpenMode;
+        var browserName = BrowserName(store.Browser);
+        OpenModePicker(mode, allowInherit: true, value =>
+        {
+            mode = value;
+            hint.Text = value switch
+            {
+                OpenMode.Internal => "网站登录状态按工作台隔离，无需扩展",
+                OpenMode.External => $"使用 {browserName} 的登录状态",
+                _ => global == OpenMode.Internal ? "当前默认在拾页内打开" : $"当前默认使用 {browserName}"
+            };
+        }).Place(Form, 7);
         var selection = IconPicker(editing?.Icon ?? Art.Icons[0].Key);
         var error = ErrorLine(Form);
         name.TextChanged += (_, _) => error.Visibility = Visibility.Collapsed;
@@ -168,8 +193,8 @@ public partial class MainWindow
             {
                 if (destination.SelectedItem is not Board selected)
                     throw new ArgumentException("请选择所属工作台。");
-                if (editing == null) store.AddApp(selected.Id, name.Text, selection(), link.Text);
-                else store.UpdateApp(editing.Id, selected.Id, name.Text, selection(), link.Text);
+                if (editing == null) store.AddApp(selected.Id, name.Text, selection(), link.Text, mode);
+                else store.UpdateApp(editing.Id, selected.Id, name.Text, selection(), link.Text, mode);
                 Dashboard(selected.Id);
                 Toast(editing == null ? "应用已添加" : selected.Id == editing.BoardId
                     ? "应用已更新" : $"已将「{name.Text.Trim()}」移至「{selected.Name}」");
@@ -183,6 +208,41 @@ public partial class MainWindow
             destination.SelectionChanged += (_, _) => save.Content =
                 Equals(destination.SelectedValue, editing.BoardId) ? "保存修改" : "保存并移动";
         FocusLater(name);
+    }
+
+    static Grid OpenModePicker(OpenMode initial, bool allowInherit, Action<OpenMode> changed)
+    {
+        var row = allowInherit ? Columns(-1, 8, -1, 8, -1) : Columns(-1, 12, -1);
+        var options = new List<(OpenMode Mode, Button Pick, TextBlock Label, TextBlock Tick)>();
+        void Select(OpenMode value)
+        {
+            foreach (var (mode, pick, label, tick) in options)
+            {
+                bool selected = mode == value;
+                label.Foreground = Paint(selected ? Accent : Ink);
+                tick.Visibility = selected ? Visibility.Visible : Visibility.Hidden;
+                pick.Background = Paint(selected ? "#F4F3FF" : "White");
+                pick.BorderBrush = Paint(selected ? Accent : Line);
+                System.Windows.Automation.AutomationProperties.SetItemStatus(pick, selected ? "已选择" : "");
+            }
+            changed(value);
+        }
+        void Add(OpenMode mode, string title)
+        {
+            var content = Columns(16, -1, 16);
+            var label = Text(title, 14, Ink, true).Cell(content, 1);
+            label.HorizontalAlignment = HorizontalAlignment.Center;
+            var tick = Symbol("\xE73E", 14, Accent).Cell(content, 2);
+            var pick = Ui.Button(content, () => Select(mode), "Outline").Label(title).Cell(row, options.Count * 2);
+            pick.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            pick.Padding = new(9, 0, 9, 0);
+            options.Add((mode, pick, label, tick));
+        }
+        if (allowInherit) Add(OpenMode.Inherit, "跟随全局");
+        Add(OpenMode.Internal, "拾页内打开");
+        Add(OpenMode.External, "外部浏览器");
+        Select(initial);
+        return row;
     }
 
     Func<string> IconPicker(string selection)
@@ -250,12 +310,22 @@ public partial class MainWindow
     {
         Dialog("浏览器设置", 532);
         if (issue != null) Fail(ErrorLine(Form), issue);
-        Paragraph("选择拾页打开应用时使用的浏览器。此设置仅对拾页生效。").Place(Form, 10);
+        Text("默认打开方式", 14, Ink, true).Place(Form, 16);
+        var picker = new Grid().Place(Form, 7);
+        var hint = Paragraph("").Place(Form, 8);
+        var mode = store.DefaultOpenMode;
+        bool expanded = issue != null;
         string selected = store.Browser;
+        var extra = Columns(-1, 0).Place(Form, 12);
+        var summary = Text("", 13, Muted).Cell(extra, 0);
+        var configure = new Button { Height = 34, FontSize = 13, Foreground = Paint(Accent) }.Cell(extra, 1);
+        configure.SetResourceReference(StyleProperty, "Outline");
+        var external = new StackPanel().Place(Form, 12);
+        var error = ErrorLine(Form);
         var address = Text("", 14, Ink, true);
         var loadStep = Paragraph("", 13);
         var choices = new List<(string Key, Button Button, TextBlock Status, TextBlock Tick)>();
-        var row = Columns(-1, 14, -1).Place(Form, 18);
+        var row = Columns(-1, 12, -1).Place(external);
         foreach (string browserKey in new[] { "chrome", "edge" })
         {
             var body = Columns(-1, 0);
@@ -263,27 +333,32 @@ public partial class MainWindow
             Text(browserKey == "chrome" ? "Google Chrome" : "Microsoft Edge", 15, Ink, true).Place(labels);
             var status = Text("", 12, Muted).Place(labels, 5);
             var check = Symbol("\xE73E", 17, Accent).Cell(body, 1);
-            var button = Ui.Button(body, () => { selected = browserKey; Refresh(); }, "Outline").Cell(row, browserKey == "chrome" ? 0 : 2);
+            var button = Ui.Button(body, () =>
+            {
+                selected = browserKey;
+                error.Visibility = Visibility.Collapsed;
+                Refresh();
+            }, "Outline").Cell(row, browserKey == "chrome" ? 0 : 2);
             button.Label(BrowserName(browserKey));
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            button.Height = 75; button.Padding = new(15, 7, 12, 7);
+            button.Height = 68; button.Padding = new(15, 7, 12, 7);
             choices.Add((browserKey, button, status, check));
         }
-        Text("连接浏览器扩展", 15, Ink, true).Place(Form, 24);
-        var line = Columns(-1, 0).Place(Form, 10);
+        Text("连接浏览器扩展", 15, Ink, true).Place(external, 18);
+        var line = Columns(-1, 0).Place(external, 8);
         address.Cell(line, 0);
         var copyUrl = Ui.Button("复制地址", () => Copy(address.Text), "Outline").Cell(line, 1);
         copyUrl.Height = 34; copyUrl.FontSize = 13;
         var extension = Path.Combine(AppContext.BaseDirectory, "extension");
-        Paragraph("1. 把上方地址粘贴到浏览器地址栏，按 Enter。", 13).Place(Form, 9);
-        loadStep.Place(Form, 5);
-        Paragraph("3. 点击「复制目录」，在弹窗里按 Ctrl+L、Ctrl+V，再按回车。选择整个 extension 文件夹。", 13).Place(Form, 5);
-        var path = Columns(-1, 0).Place(Form, 12);
+        Paragraph("1. 把上方地址粘贴到浏览器地址栏，按 Enter。", 13).Place(external, 9);
+        loadStep.Place(external, 5);
+        Paragraph("3. 点击「复制目录」，在弹窗里按 Ctrl+L、Ctrl+V，再按回车。选择整个 extension 文件夹。", 13).Place(external, 5);
+        var path = Columns(-1, 0).Place(external, 12);
         var addressText = Text(extension, 12, Muted).Gap(0, 0, 10).Cell(path, 0);
         addressText.ToolTip = extension;
         var copy = Ui.Button("复制目录", () => Copy(extension), "Outline").Cell(path, 1);
         copy.Height = 34; copy.FontSize = 13;
-        var link = Row().Place(Form, 10);
+        var link = Row().Place(external, 10);
         var show = Ui.Button("打开扩展目录", () =>
         {
             try { Process.Start(new ProcessStartInfo(extension) { UseShellExecute = true }); }
@@ -296,7 +371,6 @@ public partial class MainWindow
             Toast(registrationIssue ?? "注册已更新，请点击浏览器扩展中的「重新连接」。");
         }).Place(link);
         register.Foreground = Paint(Accent); register.FontSize = 13;
-        var error = ErrorLine(Form);
         void Copy(string value)
         {
             try { Clipboard.SetText(value); Toast("已复制到剪贴板"); }
@@ -304,11 +378,14 @@ public partial class MainWindow
         }
         void Refresh()
         {
+            summary.Text = $"指定在外部打开的应用使用 {BrowserName(selected)}";
+            if (external.Visibility != Visibility.Visible) return;
             foreach (var (key, pick, state, tick) in choices)
             {
                 bool active = key == selected;
                 pick.BorderBrush = Paint(active ? Accent : Line);
                 pick.Background = Paint(active ? "#F5F4FF" : "#FFFFFF");
+                System.Windows.Automation.AutomationProperties.SetItemStatus(pick, active ? "已选择" : "");
                 tick.Visibility = active ? Visibility.Visible : Visibility.Hidden;
                 bool connected = browser.IsConnected(key);
                 state.Text = connected ? "扩展已连接" : browser.IsInstalled(key) ? "未连接 · 检查扩展" : "未检测到浏览器";
@@ -319,18 +396,33 @@ public partial class MainWindow
                 ? "2. 开启右上角「开发者模式」，点击左上角「加载未打包的扩展程序」。"
                 : "2. 开启「开发人员模式」，点击「加载解压缩的扩展」。";
         }
+        void SelectMode(OpenMode value)
+        {
+            if (value != mode) expanded = false;
+            mode = value;
+            bool inside = mode == OpenMode.Internal;
+            hint.Text = inside
+                ? "网页在拾页标签页中打开，各工作台独立保存网站登录状态，无需扩展。"
+                : "使用下方浏览器和扩展打开应用。各工作台共用浏览器的网站登录状态。";
+            extra.Visibility = inside ? Visibility.Visible : Visibility.Collapsed;
+            configure.Content = expanded ? "收起" : "配置外部浏览器";
+            external.Visibility = !inside || expanded ? Visibility.Visible : Visibility.Collapsed;
+            error.Visibility = Visibility.Collapsed;
+            Refresh();
+        }
+        configure.Click += (_, _) => { expanded = !expanded; SelectMode(mode); };
+        OpenModePicker(mode, allowInherit: false, SelectMode).Place(picker);
         updateSettings = Refresh;
-        Refresh();
         Actions("保存设置", () =>
         {
             try
             {
-                if (!browser.IsInstalled(selected) && !browser.IsConnected(selected))
+                if (mode == OpenMode.External && !browser.IsInstalled(selected) && !browser.IsConnected(selected))
                     throw new InvalidOperationException("未找到所选浏览器，请先安装。");
-                store.Browser = selected;
+                store.SetOpenSettings(mode, selected);
                 var existing = board?.Id;
                 Dashboard(existing);
-                Toast("默认浏览器已设为 " + BrowserName(selected));
+                Toast(mode == OpenMode.Internal ? "默认在拾页内打开应用" : "默认使用 " + BrowserName(selected) + " 打开应用");
             }
             catch (Exception e) { Fail(error, Explain(e)); }
         });

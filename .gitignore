@@ -11,3 +11,5 @@ dist/
 *.tmp
 *.shiye
 *.shiye.tmp
+**/WebView2/
+**/*.WebView2/

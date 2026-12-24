@@ -28,6 +28,7 @@ public partial class MainWindow
         if (board != null) AppsPanel(board).Cell(layout, 1);
         else FirstBoard().Cell(layout, 1);
         Surface.Content = layout;
+        ShowBoardHome();
     }
 
     Border Sidebar(IReadOnlyList<Board> boards)
@@ -36,7 +37,8 @@ public partial class MainWindow
         var side = Box(panel, "White", 0);
         side.BorderBrush = Paint(Line); side.BorderThickness = new(0, 0, 1, 0);
         void Docked(FrameworkElement e, Dock dock) { DockPanel.SetDock(e, dock); panel.Children.Add(e); }
-        Docked(((FrameworkElement)Product(36)).Gap(10, 0, 0, 36), Dock.Top);
+        if (boards.Count == 0) Docked(((FrameworkElement)Product(36)).Gap(10, 0, 0, 36), Dock.Top);
+        else panel.Margin = new(16, 18, 16, 17);
         var title = Columns(-1, 0).Gap(12, 0, 0, 10);
         Text("我的工作台", 13, Muted, true).Cell(title, 0);
         Glyph("\xE710", "新建工作台", () => BoardDialog(), 14).Cell(title, 1);
@@ -61,8 +63,15 @@ public partial class MainWindow
         dot.Width = dot.Height = 7; dot.VerticalAlignment = VerticalAlignment.Center; dot.HorizontalAlignment = HorizontalAlignment.Center;
         var state = Text("", 12, Muted).Gap(5).Cell(info, 1);
         string preferred = store.Browser;
+        bool inside = store.DefaultOpenMode == OpenMode.Internal;
         void Status()
         {
+            if (inside)
+            {
+                state.Text = "默认在拾页内打开";
+                dot.Background = Paint(Accent);
+                return;
+            }
             bool online = browser.IsConnected(preferred);
             state.Text = BrowserName(preferred) + (online ? " · 已连接" : " · 未连接");
             dot.Background = Paint(online ? "#2CAB82" : "#D99D3D");
@@ -80,7 +89,8 @@ public partial class MainWindow
         var details = new StackPanel().Gap(10).Cell(account, 1);
         Text(user, 14, Ink, true).Place(details).ToolTip = user;
         Text("本地账号", 12, Subtle).Place(details, 3);
-        Glyph("\xE7E8", "退出登录", () => Confirm("退出登录", "退出后需要重新输入账号和密码。浏览器中已打开的页面会保留。", "退出登录", Logout)).Cell(account, 2);
+        Glyph("\xE7E8", "退出登录", () => Confirm("退出登录",
+            "退出后需要重新输入账号和密码。" + PageExitWarning() + "外部浏览器中的页面会保留。", "退出登录", Logout)).Cell(account, 2);
         Docked(footer, Dock.Bottom);
         if (boards.Count == 0)
         {
@@ -158,7 +168,9 @@ public partial class MainWindow
 
     FrameworkElement AppsPanel(Board current)
     {
-        var outer = new DockPanel { Margin = new(34, 53, 34, 16) };
+        var defaultMode = store.DefaultOpenMode;
+        var externalBrowser = BrowserName(store.Browser);
+        var outer = new DockPanel { Margin = new(34, 21, 34, 16) };
         var top = new StackPanel();
         DockPanel.SetDock(top, Dock.Top); top.Place(outer);
         var bar = Columns(-1, 0).Place(top);
@@ -226,14 +238,14 @@ public partial class MainWindow
                 b.HorizontalAlignment = HorizontalAlignment.Center;
                 b.Foreground = Paint(Accent); b.Padding = new(18, 0, 18, 0); b.Place(empty, 22);
             }
-            else foreach (var app in visible) AppCard(app).Place(grid);
+            else foreach (var app in visible) AppCard(app, defaultMode, externalBrowser).Place(grid);
         }
         filter.TextChanged += (_, _) => Filter();
         Filter();
         return outer;
     }
 
-    FrameworkElement AppCard(AppEntry app)
+    FrameworkElement AppCard(AppEntry app, OpenMode defaultMode, string externalBrowser)
     {
         var layer = new Grid { Margin = new(7, 7, 7, 8), Height = 157 };
         var body = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(18, 0, 18, 0) };
@@ -241,19 +253,36 @@ public partial class MainWindow
         Text(app.Name, 16, Ink, true).Place(body, 17);
         var address = Columns(-1, 18).Place(body, 5);
         Text(new Uri(app.Url).Authority, 12.5, Subtle).Cell(address, 0);
-        Symbol("\xE8A7", 12, Subtle).Cell(address, 1);
+        bool inside = OpensInside(app, defaultMode);
+        Symbol(inside ? "\xE737" : "\xE8A7", 12, Subtle).Cell(address, 1);
         var button = Ui.Button(body, () => _ = OpenApp(app), "Outline").Label("打开 " + app.Name).Place(layer);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Height = 157; button.Padding = new Thickness(0); button.BorderBrush = Paint(Line);
         button.Effect = Shadow(9, 3, .035);
-        button.ToolTip = app.Name + "\n" + app.Url;
+        button.ToolTip = app.Name + " · " + (inside ? "拾页内打开" : externalBrowser + " 打开") + "\n" + app.Url;
         var edit = Glyph("\xE712", "编辑 " + app.Name, () => AppDialog(app), 16).Gap(0, 10, 11, 0).Place(layer);
         edit.ToolTip = "编辑、移动或删除应用";
         edit.HorizontalAlignment = HorizontalAlignment.Right; edit.VerticalAlignment = VerticalAlignment.Top;
         return layer;
     }
 
+    static bool OpensInside(AppEntry app, OpenMode defaultMode) =>
+        (app.OpenMode == OpenMode.Inherit ? defaultMode : app.OpenMode) == OpenMode.Internal;
+
     async Task OpenApp(AppEntry app)
+    {
+        try
+        {
+            if (!OpensInside(app, store.DefaultOpenMode)) { await OpenExternal(app); return; }
+            RestoreWindow();
+            if (Shade.IsVisible) { Toast("请先完成或取消当前操作，再打开应用。"); return; }
+            if (board?.Id != app.BoardId) Dashboard(app.BoardId);
+            OpenInside(app);
+        }
+        catch (Exception ex) { if (!closing) Toast(Explain(ex)); }
+    }
+
+    async Task OpenExternal(AppEntry app)
     {
         if (!opening.Add(app.Id)) return;
         var token = session.Token;

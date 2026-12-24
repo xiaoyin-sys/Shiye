@@ -33,7 +33,7 @@ internal static class TransferChecks
             store.AddApp(excluded.Id, "secret", "globe", "https://excluded.example.org");
             var empty = store.AddBoard(longName);
             store.MoveBoard(empty.Id, 0);
-            report = store.AddApp(work.Id, "月报", image, url);
+            report = store.AddApp(work.Id, "月报", image, url, OpenMode.External);
             var review = store.AddApp(work.Id, "审批", "box", url);
             var card = store.AddApp(work.Id, "签到", "briefcase", url);
             store.SetAppHotkey(report.Id, "Ctrl+Alt+B");
@@ -63,6 +63,7 @@ internal static class TransferChecks
         using var target = new LocalStore(destination);
         Reject<InvalidOperationException>(() => target.ReadTransfer(path));
         target.Register("本机", "Work&123", false);
+        target.DefaultOpenMode = OpenMode.External;
         target.LauncherHotkey = "Alt+Shift+1";
         var local = target.AddBoard("WORK");
         target.LastBoardId = local.Id;
@@ -121,6 +122,8 @@ internal static class TransferChecks
             && imported.TagText == "常用" && imported.TagColor == "purple" && imported.Id != work.Id
             && target.GetBoards().Skip(3).SequenceEqual(result.Boards), "新建工作台按序追加，重名自动编号且不拆分表情");
         var apps = target.GetApps(imported.Id);
+        check(apps.All(a => a.OpenMode == OpenMode.Inherit) && target.DefaultOpenMode == OpenMode.External,
+            "版本 1 文件不携带打开方式，导入后应用跟随本机全局设置");
         check(apps.Select(a => a.Name).SequenceEqual(["月报", "审批", "签到"])
             && apps[0].Id != report.Id && apps[0].Icon == image && apps[0].Url == url, "重建应用标识并保留顺序与图标");
         var keys = target.GetAppHotkeys();

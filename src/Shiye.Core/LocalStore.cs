@@ -8,7 +8,12 @@ public record Board(string Id, string Name)
     public string TagText { get; init; } = "";
     public string TagColor { get; init; } = "red";
 }
-public record AppEntry(string Id, string BoardId, string Name, string Icon, string Url);
+public enum OpenMode { Inherit, Internal, External }
+
+public record AppEntry(string Id, string BoardId, string Name, string Icon, string Url)
+{
+    public OpenMode OpenMode { get; init; } = OpenMode.Inherit;
+}
 
 public sealed partial class LocalStore : IDisposable
 {
@@ -16,14 +21,16 @@ public sealed partial class LocalStore : IDisposable
     private readonly Lock _gate = new();
     private bool _authenticated;
 
+    public string DataDirectory { get; }
+
     static LocalStore() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
 
     public LocalStore(string directory)
     {
-        var folder = Directory.CreateDirectory(directory);
+        DataDirectory = Path.TrimEndingDirectorySeparator(Directory.CreateDirectory(directory).FullName);
         _db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = Path.Combine(folder.FullName, "shiye.db"),
+            DataSource = Path.Combine(DataDirectory, "shiye.db"),
             ForeignKeys = true,
             Pooling = false
         }.ToString());
@@ -32,7 +39,7 @@ public sealed partial class LocalStore : IDisposable
         {
             _db.Open();
             using var transaction = _db.BeginTransaction();
-            using var schema = Command("""
+            using var schema = Command($"""
                 PRAGMA secure_delete = ON;
                 CREATE TABLE IF NOT EXISTS boards (
                     id TEXT NOT NULL PRIMARY KEY,
@@ -49,6 +56,16 @@ public sealed partial class LocalStore : IDisposable
                 BEGIN
                     INSERT INTO board_order(board_id) VALUES (NEW.id);
                 END;
+                -- Enqueue the ID in the same statement that deletes the board. Never store a path.
+                CREATE TABLE IF NOT EXISTS pending_profile_deletions (
+                    board_id TEXT NOT NULL PRIMARY KEY COLLATE NOCASE
+                        CHECK (length(board_id) = 32 AND instr(board_id, char(0)) = 0
+                            AND board_id NOT GLOB '*[^0-9a-fA-F]*')
+                );
+                CREATE TRIGGER IF NOT EXISTS queue_deleted_profile AFTER DELETE ON boards
+                BEGIN
+                    INSERT OR IGNORE INTO pending_profile_deletions(board_id) VALUES (OLD.id);
+                END;
                 -- Preserve the original sidebar icon sequence even when deleted boards left rowid gaps.
                 INSERT INTO board_order(board_id)
                     SELECT id FROM boards WHERE NOT EXISTS (
@@ -59,7 +76,8 @@ public sealed partial class LocalStore : IDisposable
                     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
                     name TEXT NOT NULL,
                     icon TEXT NOT NULL,
-                    url TEXT NOT NULL
+                    url TEXT NOT NULL,
+                    open_mode {AppModeColumn}
                 );
                 CREATE INDEX IF NOT EXISTS apps_by_board ON apps(board_id);
                 CREATE TABLE IF NOT EXISTS hotkeys (
@@ -77,11 +95,15 @@ public sealed partial class LocalStore : IDisposable
                     session_blob BLOB,
                     session_hash BLOB,
                     browser TEXT NOT NULL DEFAULT 'chrome' CHECK (browser IN ('chrome', 'edge')),
-                    last_board_id TEXT REFERENCES boards(id) ON DELETE SET NULL
+                    last_board_id TEXT REFERENCES boards(id) ON DELETE SET NULL,
+                    default_open_mode {DefaultModeColumn}
                 );
                 """);
             schema.ExecuteNonQuery();
-            UpgradeBoardTags();
+            EnsureColumn("boards", "tag_text", "TEXT NOT NULL DEFAULT ''");
+            EnsureColumn("boards", "tag_color", "TEXT NOT NULL DEFAULT 'red'");
+            EnsureColumn("apps", "open_mode", AppModeColumn);
+            EnsureColumn("account", "default_open_mode", DefaultModeColumn);
             transaction.Commit();
         }
         catch
@@ -91,36 +113,57 @@ public sealed partial class LocalStore : IDisposable
         }
     }
 
-    // Add columns in place so existing board IDs, icon indices and positions are untouched.
-    private void UpgradeBoardTags()
-    {
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using (var info = Command("PRAGMA table_info(boards)"))
-        using (var rows = info.ExecuteReader())
-            while (rows.Read()) columns.Add(rows.GetString(1));
+    private const string AppModeColumn =
+        "TEXT NOT NULL DEFAULT 'inherit' CHECK (open_mode IN ('inherit', 'internal', 'external'))";
+    private const string DefaultModeColumn =
+        "TEXT NOT NULL DEFAULT 'internal' CHECK (default_open_mode IN ('internal', 'external'))";
 
-        if (!columns.Contains("tag_text"))
-        {
-            using var add = Command("ALTER TABLE boards ADD COLUMN tag_text TEXT NOT NULL DEFAULT ''");
-            add.ExecuteNonQuery();
-        }
-        if (!columns.Contains("tag_color"))
-        {
-            using var add = Command("ALTER TABLE boards ADD COLUMN tag_color TEXT NOT NULL DEFAULT 'red'");
-            add.ExecuteNonQuery();
-        }
+    // Called only with schema constants. Keep all upgrades in the opening transaction.
+    private void EnsureColumn(string table, string column, string definition)
+    {
+        using (var info = Command($"PRAGMA table_info({table})"))
+        using (var rows = info.ExecuteReader())
+            while (rows.Read())
+                if (rows.GetString(1).Equals(column, StringComparison.OrdinalIgnoreCase)) return;
+
+        using var add = Command($"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        add.ExecuteNonQuery();
     }
+
+    private static string CheckBrowser(string browser) =>
+        browser is "chrome" or "edge" ? browser : throw new ArgumentException("请选择 Chrome 或 Edge 浏览器。");
 
     public string Browser
     {
         get => ReadSetting("SELECT browser FROM account") ?? "chrome";
-        set
-        {
-            if (value is not ("chrome" or "edge"))
-                throw new ArgumentException("请选择 Chrome 或 Edge 浏览器。");
-            Change("UPDATE account SET browser = $browser", ("$browser", value));
-        }
+        set => Change("UPDATE account SET browser = $browser", ("$browser", CheckBrowser(value)));
     }
+
+    public OpenMode DefaultOpenMode
+    {
+        get => ReadMode(ReadSetting("SELECT default_open_mode FROM account"));
+        set => Change("UPDATE account SET default_open_mode = $mode", ("$mode", ModeValue(value, allowInherit: false)));
+    }
+
+    public void SetOpenSettings(OpenMode mode, string browser) =>
+        Change("UPDATE account SET default_open_mode = $mode, browser = $browser",
+            ("$mode", ModeValue(mode, allowInherit: false)), ("$browser", CheckBrowser(browser)));
+
+    private static string ModeValue(OpenMode mode, bool allowInherit = true) => mode switch
+    {
+        OpenMode.Inherit when allowInherit => "inherit",
+        OpenMode.Internal => "internal",
+        OpenMode.External => "external",
+        _ => throw new ArgumentException("请选择有效的打开方式。")
+    };
+
+    private static OpenMode ReadMode(string? mode) => mode switch
+    {
+        "inherit" => OpenMode.Inherit,
+        "internal" => OpenMode.Internal,
+        "external" => OpenMode.External,
+        _ => throw new InvalidDataException("打开方式数据无效，请重新设置。")
+    };
 
     public string? LastBoardId
     {
@@ -204,6 +247,37 @@ public sealed partial class LocalStore : IDisposable
     public void DeleteBoard(string id) =>
         Change("DELETE FROM boards WHERE id = $id", ("$id", id));
 
+    // Startup cleanup may run before login. Only hand out fixed-format IDs of deleted boards.
+    public IReadOnlyList<string> PendingProfileDeletions()
+    {
+        lock (_gate)
+        {
+            using var cmd = Command("""
+                SELECT board_id FROM pending_profile_deletions
+                WHERE NOT EXISTS (SELECT 1 FROM boards WHERE board_id = boards.id COLLATE NOCASE)
+                ORDER BY rowid
+                """);
+            using var rows = cmd.ExecuteReader();
+            var result = new List<string>();
+            while (rows.Read())
+                if (rows[0] is string id && IsProfileId(id)) result.Add(id);
+            return result;
+        }
+    }
+
+    public void MarkProfileDeleted(string boardId)
+    {
+        if (!IsProfileId(boardId))
+            throw new ArgumentException("工作台标识无效。");
+        lock (_gate)
+        {
+            using var cmd = Command("DELETE FROM pending_profile_deletions WHERE board_id = $id", ("$id", boardId));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static bool IsProfileId(string? id) => id is { Length: 32 } && id.All(char.IsAsciiHexDigit);
+
     public int CountApps(string boardId)
     {
         lock (_gate)
@@ -215,44 +289,68 @@ public sealed partial class LocalStore : IDisposable
     }
 
     public IReadOnlyList<AppEntry> GetApps(string boardId) =>
-        ReadRows("SELECT id, board_id, name, icon, url FROM apps WHERE board_id = $board ORDER BY rowid",
+        ReadRows("SELECT id, board_id, name, icon, url, open_mode FROM apps WHERE board_id = $board ORDER BY rowid",
             ReadApp, ("$board", boardId));
 
-    public AppEntry? FindApp(string appId) =>
-        ReadRows("SELECT id, board_id, name, icon, url FROM apps WHERE id = $id",
-            ReadApp, ("$id", appId)).SingleOrDefault();
+    public AppEntry? FindApp(string appId) => GetApp(appId);
+
+    public AppEntry? GetApp(string id) =>
+        ReadRows("SELECT id, board_id, name, icon, url, open_mode FROM apps WHERE id = $id",
+            ReadApp, ("$id", id)).SingleOrDefault();
 
     private static AppEntry ReadApp(SqliteDataReader row) =>
-        new(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4));
+        new(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4))
+        {
+            OpenMode = ReadMode(row.GetString(5))
+        };
 
-    public AppEntry AddApp(string boardId, string name, string icon, string url)
+    public AppEntry AddApp(string boardId, string name, string icon, string url) =>
+        AddApp(boardId, name, icon, url, OpenMode.Inherit);
+
+    public AppEntry AddApp(string boardId, string name, string icon, string url, OpenMode mode)
     {
         var app = new AppEntry(Guid.NewGuid().ToString("N"), boardId, Clean(name, "应用名称", 40),
-            CheckIcon(icon), CheckUrl(url));
+            CheckIcon(icon), CheckUrl(url)) { OpenMode = mode };
         Change("""
-            INSERT INTO apps(id, board_id, name, icon, url)
-            VALUES ($id, $board, $name, $icon, $url)
-            """, ("$id", app.Id), ("$board", app.BoardId), ("$name", app.Name), ("$icon", app.Icon), ("$url", app.Url));
+            INSERT INTO apps(id, board_id, name, icon, url, open_mode)
+            VALUES ($id, $board, $name, $icon, $url, $mode)
+            """, ("$id", app.Id), ("$board", app.BoardId), ("$name", app.Name), ("$icon", app.Icon),
+            ("$url", app.Url), ("$mode", ModeValue(mode)));
         return app;
     }
+
+    public void SetAppOpenMode(string appId, OpenMode mode) =>
+        Change("UPDATE apps SET open_mode = $mode WHERE id = $id", ("$mode", ModeValue(mode)), ("$id", appId));
 
     public void UpdateApp(string id, string name, string icon, string url) =>
         SaveApp(id, null, name, icon, url);
 
-    public void UpdateApp(string id, string boardId, string name, string icon, string url)
-    {
-        if (string.IsNullOrWhiteSpace(boardId))
-            throw new ArgumentException("请选择应用所属的工作台。");
-        SaveApp(id, boardId, name, icon, url);
-    }
+    public void UpdateApp(string id, string name, string icon, string url, OpenMode mode) =>
+        SaveApp(id, null, name, icon, url, mode);
+
+    public void UpdateApp(string id, string boardId, string name, string icon, string url) =>
+        SaveApp(id, CheckBoardId(boardId), name, icon, url);
+
+    public void UpdateApp(string id, string boardId, string name, string icon, string url, OpenMode mode) =>
+        SaveApp(id, CheckBoardId(boardId), name, icon, url, mode);
+
+    private static string CheckBoardId(string boardId) =>
+        string.IsNullOrWhiteSpace(boardId) ? throw new ArgumentException("请选择应用所属的工作台。") : boardId;
+
+    public void SaveApp(string id, string? boardId, string name, string icon, string url) =>
+        WriteApp(id, boardId, name, icon, url, null);
+
+    public void SaveApp(string id, string? boardId, string name, string icon, string url, OpenMode mode) =>
+        WriteApp(id, boardId, name, icon, url, ModeValue(mode));
 
     // A single update preserves the app ID and lets SQLite reject a deleted destination atomically.
-    private void SaveApp(string id, string? boardId, string name, string icon, string url) =>
+    private void WriteApp(string id, string? boardId, string name, string icon, string url, string? mode) =>
         Change("""
-            UPDATE apps SET board_id = COALESCE($board, board_id), name = $name, icon = $icon, url = $url
+            UPDATE apps SET board_id = COALESCE($board, board_id), name = $name, icon = $icon, url = $url,
+                            open_mode = COALESCE($mode, open_mode)
             WHERE id = $id
             """, ("$board", boardId), ("$name", Clean(name, "应用名称", 40)), ("$icon", CheckIcon(icon)),
-            ("$url", CheckUrl(url)), ("$id", id));
+            ("$url", CheckUrl(url)), ("$mode", mode), ("$id", id));
 
     public void DeleteApp(string id) =>
         Change("DELETE FROM apps WHERE id = $id", ("$id", id));

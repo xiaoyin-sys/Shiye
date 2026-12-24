@@ -22,7 +22,7 @@ static partial class Program
     static int checks;
 
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         // Load the real theme without invoking App.OnStartup, which would start a second
         // client with the user's profile and claim the native messaging registration.
@@ -36,6 +36,14 @@ static partial class Program
         try
         {
             Show();
+            if (args is ["--web"])
+            {
+                CheckBoardDeletion();
+                CheckOpenModes();
+                CheckWebViews();
+                Console.WriteLine($"WebView tests passed with {checks} assertions");
+                return 0;
+            }
             Snap("account");
             Set("用户名", "小林");
             Set("密码", "TestOnly-123");
@@ -70,6 +78,7 @@ static partial class Program
             Click("日常办公");
             CheckBoardAndIconEdits(board);
             Click("浏览器设置");
+            Click("外部浏览器");
             Click("Edge");
             Snap("settings");
             Click("保存设置");
@@ -116,6 +125,8 @@ static partial class Program
             CheckTrayAndShortcuts();
             CheckTags();
             CheckTransfers();
+            CheckOpenModes();
+            CheckWebViews();
             Console.WriteLine($"Desktop smoke test passed with {checks} assertions");
             return 0;
         }
@@ -172,6 +183,7 @@ static partial class Program
         {
             seed.Register("小林", "TestOnly-123", true);
             var current = seed.AddBoard("日常办公");
+            seed.DefaultOpenMode = OpenMode.External;
             board = seed.AddBoard("项目协作");
             seed.LastBoardId = current.Id;
             seed.AddApp(current.Id, "办公门户", "briefcase", "https://oa.example.com");

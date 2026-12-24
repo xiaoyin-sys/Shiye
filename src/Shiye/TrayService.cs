@@ -75,6 +75,7 @@ internal sealed class TrayService : IDisposable
     internal void ExitProgram()
     {
         if (disposed) return;
+        if (!window.CanExitWithPages()) return;
         window.Closing -= OnClosing;
         window.Close();
     }
