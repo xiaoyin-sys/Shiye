@@ -60,6 +60,49 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="FadeControl" TargetType="Slider">
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Slider">
+          <Grid Background="Transparent" x:Name="SliderArea">
+            <Border Height="5" Margin="6,0" Background="#E7E8F4" CornerRadius="3"/>
+            <Track x:Name="PART_Track">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                  <RepeatButton.Template>
+                    <ControlTemplate TargetType="RepeatButton">
+                      <Border Background="Transparent">
+                        <Border Height="5" Margin="6,0,-9,0" Background="{StaticResource Accent}" CornerRadius="3"/>
+                      </Border>
+                    </ControlTemplate>
+                  </RepeatButton.Template>
+                </RepeatButton>
+              </Track.DecreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb Width="18" Height="18">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Ellipse Fill="White" Stroke="{StaticResource Accent}" StrokeThickness="4"/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command="Slider.IncreaseLarge" Focusable="False" Opacity="0"/>
+              </Track.IncreaseRepeatButton>
+            </Track>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="SliderArea" Property="Opacity" Value=".4"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="Field" TargetType="Control">
     <Setter Property="FontSize" Value="14"/>
     <Setter Property="Foreground" Value="{StaticResource Ink}"/>

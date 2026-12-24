@@ -98,6 +98,14 @@ public sealed partial class LocalStore : IDisposable
                     last_board_id TEXT REFERENCES boards(id) ON DELETE SET NULL,
                     default_open_mode {DefaultModeColumn}
                 );
+                -- Keep the shared, local-only wallpaper out of routine account and transfer queries.
+                CREATE TABLE IF NOT EXISTS wallpaper (
+                    account_id INTEGER PRIMARY KEY CHECK (account_id = 1) REFERENCES account(id) ON DELETE CASCADE,
+                    preset TEXT NOT NULL,
+                    fade INTEGER NOT NULL CHECK (fade BETWEEN 0 AND 80),
+                    image BLOB CHECK (length(image) <= {Wallpaper.MaxImageBytes}),
+                    CHECK ((preset = 'custom') = (image IS NOT NULL))
+                );
                 """);
             schema.ExecuteNonQuery();
             EnsureColumn("boards", "tag_text", "TEXT NOT NULL DEFAULT ''");

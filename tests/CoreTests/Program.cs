@@ -12,6 +12,7 @@ try
     BoardOrderTests(Path.Combine(temp.FullName, "工作台排序"));
     MoveTests(Path.Combine(temp.FullName, "应用移动和本地图标"));
     OpenModeTests(Path.Combine(temp.FullName, "打开方式与工作台清理"));
+    WallpaperTests(Path.Combine(temp.FullName, "背景设置"));
     HotkeyTests(Path.Combine(temp.FullName, "快捷键"));
     TagChecks.Run(Path.Combine(temp.FullName, "标签"), Require);
     TransferChecks.Run(Path.Combine(temp.FullName, "迁移"), Require);
@@ -329,6 +330,7 @@ void OpenModeTests(string directory)
             "旧账号升级默认内置，保留浏览器、选中工作台和标签");
         app = new AppEntry("app", original, "报表", "chart", url);
         Require(store.GetApp("app") == app && app.OpenMode == OpenMode.Inherit, "旧应用默认跟随全局");
+        Require(store.GetWallpaper() == new Wallpaper("plain"), "旧版升级保留纯色背景");
 
         const OpenMode invalid = (OpenMode)99;
         Throws<ArgumentException>(() => store.DefaultOpenMode = OpenMode.Inherit);
@@ -395,6 +397,56 @@ void OpenModeTests(string directory)
         Throws<InvalidOperationException>(() => store.DeleteBoard(other.Id));
         Require(store.GetBoards().Single() == other && store.GetApp(app.Id) == app,
             "写入清理任务失败时工作台和应用一起回滚");
+    }
+}
+
+void WallpaperTests(string directory)
+{
+    var plain = new Wallpaper("plain");
+    // Marker bytes stand in for a normalized image. Desktop tests handle actual pixel decoding.
+    byte[] jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 2, 0xff, 0xd9];
+    var custom = new Wallpaper("custom", jpeg, 80);
+    using (var store = new LocalStore(directory))
+    {
+        Throws<InvalidOperationException>(() => store.GetWallpaper());
+        Throws<InvalidOperationException>(() => store.SetWallpaper(plain));
+        store.Register("背景", "TestOnly-123", true);
+        Require(store.GetWallpaper() == plain, "新账号使用纯色背景");
+        foreach (var key in new[] { "mist", "meadow", "dusk", "iris", "dawn", "plain" })
+        {
+            var preset = new Wallpaper(key, Fade: 0);
+            store.SetWallpaper(preset);
+            Require(store.GetWallpaper() == preset, $"首次创建工作台前可切换全局背景 {key}");
+        }
+        var a = store.AddBoard("开发");
+        var b = store.AddBoard("办公");
+        var archive = Path.Combine(directory, "应用.shiye");
+        store.ExportBoards(archive, [a.Id, b.Id]);
+        byte[] original = File.ReadAllBytes(archive);
+        store.SetWallpaper(custom);
+        foreach (var invalid in new Wallpaper[]
+        {
+            new("not-a-preset"), new("custom"), new("custom", []), new("custom", [1, 2, 3]),
+            new("mist", jpeg), new("dusk", Fade: -1), new("meadow", Fade: 81),
+            new("custom", new byte[Wallpaper.MaxImageBytes + 1])
+        })
+            Throws<ArgumentException>(() => store.SetWallpaper(invalid));
+        store.ExportBoards(archive, [a.Id, b.Id]);
+        Require(File.ReadAllBytes(archive).SequenceEqual(original), "自定义背景不进入导出文件");
+        store.DeleteBoard(a.Id);
+        store.DeleteBoard(b.Id);
+        Require(store.GetWallpaper().Key == "custom", "删除所有工作台不清除全局背景");
+        store.ImportBoards(store.ReadTransfer(archive), false);
+    }
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.TryResume() && store.GetWallpaper() is { Key: "custom", Fade: 80, Image: { } saved }
+                && saved.SequenceEqual(jpeg), "非法设置、工作台导入和重启不影响有效背景");
+        store.SetWallpaper(plain);
+        Require(store.GetWallpaper() == plain, "恢复默认后移除自定义图片");
+        store.Logout();
+        Throws<InvalidOperationException>(() => store.GetWallpaper());
+        Throws<InvalidOperationException>(() => store.SetWallpaper(custom));
     }
 }
 

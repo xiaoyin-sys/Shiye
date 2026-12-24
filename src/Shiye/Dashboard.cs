@@ -25,7 +25,7 @@ public partial class MainWindow
         layout.Background = Paint(Paper);
         Sidebar(list).Cell(layout, 0);
         search = null;
-        if (board != null) AppsPanel(board).Cell(layout, 1);
+        if (board != null) WithWallpaper(AppsPanel(board)).Cell(layout, 1);
         else FirstBoard().Cell(layout, 1);
         Surface.Content = layout;
         ShowBoardHome();
@@ -55,6 +55,7 @@ public partial class MainWindow
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             button.Height = 38; button.Padding = new(8, 0, 12, 0);
         }
+        Setting("\xEB9F", "背景设置", WallpaperSettings);
         Setting("\xE8B7", "导入与导出", TransferDialog);
         Setting("\xE765", "快捷键设置", () => ShortcutSettings());
         Setting("\xE713", "浏览器设置", () => Settings());
@@ -219,7 +220,12 @@ public partial class MainWindow
         }
         var area = new Grid().Place(outer);
         scroll.Place(area);
-        var empty = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new(10, 10, 10, 26) }.Place(area);
+        var empty = new StackPanel();
+        var message = Box(empty, HasWallpaper ? "#EDFFFFFF" : "Transparent", 16).Place(area);
+        message.VerticalAlignment = VerticalAlignment.Center;
+        message.HorizontalAlignment = HorizontalAlignment.Center;
+        message.Margin = new(10, 10, 10, 26);
+        message.Padding = new(24, 20, 24, 20);
         void Filter()
         {
             string q = filter.Text.Trim();
@@ -228,6 +234,7 @@ public partial class MainWindow
             count.Text = (q.Length > 0 ? "搜索结果" : "全部应用") + "  ·  " + visible.Count;
             grid.Children.Clear();
             empty.Children.Clear();
+            message.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (visible.Count == 0)
             {
                 var tile = Art.Tile(q.Length == 0 ? "grid" : "globe", 62).Place(empty);
@@ -258,6 +265,11 @@ public partial class MainWindow
         var button = Ui.Button(body, () => _ = OpenApp(app), "Outline").Label("打开 " + app.Name).Place(layer);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Height = 157; button.Padding = new Thickness(0); button.BorderBrush = Paint(Line);
+        if (HasWallpaper)
+        {
+            button.Background = Paint("#E9FFFFFF");
+            button.BorderBrush = Paint("#CCFFFFFF");
+        }
         button.Effect = Shadow(9, 3, .035);
         button.ToolTip = app.Name + " · " + (inside ? "拾页内打开" : externalBrowser + " 打开") + "\n" + app.Url;
         var edit = Glyph("\xE712", "编辑 " + app.Name, () => AppDialog(app), 16).Gap(0, 10, 11, 0).Place(layer);

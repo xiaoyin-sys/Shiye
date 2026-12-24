@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("拾页安装程序")]
 [assembly: AssemblyProduct("拾页")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
 
 internal static class Setup
 {
@@ -115,7 +115,8 @@ internal static class Setup
                         input.CopyTo(output);
                 }
             }
-            if (!seen.Contains("Shiye.exe") || !seen.Contains("Shiye.Bridge.exe") || !seen.Contains(@"extension\manifest.json"))
+            if (!seen.Contains("Shiye.exe") || !seen.Contains("Shiye.ico") ||
+                !seen.Contains("Shiye.Bridge.exe") || !seen.Contains(@"extension\manifest.json"))
                 throw new InvalidDataException("安装包缺少拾页的运行文件。");
         }
         using (var binary = Self.GetManifestResourceStream("remove.exe"))
@@ -190,7 +191,8 @@ internal static class Setup
         }
         if (remove) { File.Delete(path); return; }
         link.TargetPath = App;
-        link.IconLocation = App + ",0";
+        // Use a different icon source so an upgrade can replace Explorer's cached executable icon.
+        link.IconLocation = Path.Combine(Home, "Shiye.ico") + ",0";
         link.WorkingDirectory = Home;
         link.Description = "拾页 · 个人工作台";
         link.Save();
@@ -238,7 +240,7 @@ internal static class Setup
             using (var key = Registry.CurrentUser.CreateSubKey(Key))
             {
                 key.SetValue("DisplayName", "拾页");
-                key.SetValue("DisplayVersion", "1.5.0");
+                key.SetValue("DisplayVersion", "1.6.0");
                 key.SetValue("InstallLocation", Home);
                 key.SetValue("DisplayIcon", App);
                 key.SetValue("UninstallString", "\"" + Path.Combine(Home, Uninstaller) + "\"");
@@ -308,7 +310,7 @@ internal sealed class SetupWindow : Form
 
         Controls.Add(new PictureBox { Image = Icon.ToBitmap(), Bounds = new Rectangle(32, 28, 32, 32) });
         Line("拾页", 73, 24, 100, 40, Ink, 16, true);
-        Line("Windows  x64     /     1.5.0", 275, 25, 209, 38, Grey, 9, false).TextAlign = ContentAlignment.MiddleRight;
+        Line("Windows  x64     /     1.6.0", 275, 25, 209, 38, Grey, 9, false).TextAlign = ContentAlignment.MiddleRight;
         title = Line(removing ? "确认卸载拾页？" : updating ? "更新拾页" : "安装个人工作台",
             30, 87, 456, 40, Ink, 16, true);
         detail = Line(removing ? "将移除程序和桌面快捷方式，保留本机账号及工作台数据。"

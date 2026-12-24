@@ -159,6 +159,8 @@ public partial class MainWindow : Window
 
     void Account()
     {
+        wallpaper = null;
+        wallpaperBrush = null;
         SyncHotkeys(signedIn: false);
         search = null; updateBrowser = null; defaultAction = pageAction = null; board = null; entries = [];
         bool first = !store.HasAccount;

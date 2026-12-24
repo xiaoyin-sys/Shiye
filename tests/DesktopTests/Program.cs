@@ -36,6 +36,13 @@ static partial class Program
         try
         {
             Show();
+            if (args is ["--wallpaper"])
+            {
+                CheckWallpaperImages();
+                CheckWallpaperUi();
+                Console.WriteLine($"Wallpaper checks passed with {checks} assertions");
+                return 0;
+            }
             if (args is ["--web"])
             {
                 CheckBoardDeletion();
@@ -124,6 +131,8 @@ static partial class Program
             CheckBoardDeletion();
             CheckTrayAndShortcuts();
             CheckTags();
+            CheckWallpaperImages();
+            CheckWallpaperUi();
             CheckTransfers();
             CheckOpenModes();
             CheckWebViews();

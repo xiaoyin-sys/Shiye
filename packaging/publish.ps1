@@ -14,6 +14,7 @@ foreach ($name in 'Shiye.exe','Shiye.Bridge.exe','Shiye.Bridge.dll','Shiye.dll',
     if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) { throw "Missing $name" }
 }
 Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $project 'src\Shiye\Assets\Shiye.ico') -Destination $stage
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = "$stage.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
