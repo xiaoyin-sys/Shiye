@@ -84,7 +84,7 @@ static partial class Program
             Check(Selected("跟随全局") && HasText("当前默认在拾页内打开"));
             Set("应用名称", name);
             Set("应用链接", $"https://{host}.example.com");
-            Click(icon + "图标"); Click(label);
+            Click("通用图标"); Click(icon + "图标"); Click(label);
             Check(Selected(label));
             Click("添加应用");
             var app = store.GetApps(office.Id).Single(a => a.Name == name);
@@ -107,7 +107,7 @@ static partial class Program
         Find<ComboBox>("所属工作台")!.SelectedValue = project.Id;
         Snap("open-mode-app");
         Click("保存并移动");
-        var moved = portal with { BoardId = project.Id, OpenMode = OpenMode.External };
+        var moved = portal with { BoardId = project.Id, ProfileBoardId = office.Id, OpenMode = OpenMode.External };
         Check(store.GetApps(project.Id).Single() == moved && store.GetApps(office.Id).Count == 2);
         Check(bindings.Keys[portal.Id] == "Ctrl+Alt+3");
         Click(office.Name);

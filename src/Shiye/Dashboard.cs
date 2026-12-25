@@ -10,6 +10,9 @@ namespace Shiye;
 public partial class MainWindow
 {
     static string BrowserName(string key) => key == "chrome" ? "Chrome" : "Edge";
+    internal AppDragging? Dragging { get; private set; }
+    Action<string, string>? reorderCards;
+    IReadOnlyDictionary<string, string> boardNames = new Dictionary<string, string>();
 
     void Dashboard(string? current = null)
     {
@@ -17,21 +20,24 @@ public partial class MainWindow
         Dismiss();
         SyncHotkeys(signedIn: true);
         var list = store.GetBoards();
+        boardNames = list.ToDictionary(b => b.Id, b => b.Name);
         string? selected = current ?? store.LastBoardId;
         board = list.FirstOrDefault(b => b.Id == selected) ?? list.FirstOrDefault();
         if (board is not null && board.Id != store.LastBoardId) store.LastBoardId = board.Id;
         entries = board == null ? [] : store.GetApps(board.Id);
         var layout = Columns(220, -1);
         layout.Background = Paint(Paper);
-        Sidebar(list).Cell(layout, 0);
+        reorderCards = null;
+        Dragging = new AppDragging(layout, ReorderApps, ConfirmAppMove);
+        Sidebar(list, Dragging).Cell(layout, 0);
         search = null;
-        if (board != null) WithWallpaper(AppsPanel(board)).Cell(layout, 1);
+        if (board != null) WithWallpaper(AppsPanel(board, Dragging)).Cell(layout, 1);
         else FirstBoard().Cell(layout, 1);
         Surface.Content = layout;
         ShowBoardHome();
     }
 
-    Border Sidebar(IReadOnlyList<Board> boards)
+    Border Sidebar(IReadOnlyList<Board> boards, AppDragging drag)
     {
         var panel = new DockPanel { Margin = new Thickness(16, 28, 16, 17) };
         var side = Box(panel, "White", 0);
@@ -141,6 +147,7 @@ public partial class MainWindow
             choose.ContextMenu = new ContextMenu { Items = { rename, label } };
             if (active) choose.Background = Paint("#EFEDFF");
             nav.AddBoard(choose, b, active, boards.Count > 1);
+            drag.AddBoard(choose, b);
             var remove = new MenuItem { Header = "删除工作台", Foreground = Paint("#BD354E") };
             remove.Click += (_, _) => ConfirmDeleteBoard(b);
             choose.ContextMenu.Items.Add(new Separator());
@@ -167,10 +174,30 @@ public partial class MainWindow
         return new ScrollViewer { Content = card, VerticalContentAlignment = VerticalAlignment.Center, Margin = new(0, 42, 0, 10) };
     }
 
-    FrameworkElement AppsPanel(Board current)
+    void ReorderApps(AppEntry dragged, AppEntry target)
+    {
+        if (board?.Id != dragged.BoardId || board.Id != target.BoardId || dragged.Id == target.Id) return;
+        try
+        {
+            var ordered = entries.ToList();
+            int index = ordered.FindIndex(a => a.Id == target.Id);
+            int from = ordered.FindIndex(a => a.Id == dragged.Id);
+            if (index < 0 || from < 0) return;
+            store.MoveApp(board.Id, dragged.Id, index);
+            var moved = ordered[from];
+            ordered.RemoveAt(from);
+            ordered.Insert(index, moved);
+            entries = ordered;
+            reorderCards?.Invoke(dragged.Id, target.Id);
+        }
+        catch (Exception ex) { Toast(Explain(ex)); }
+    }
+
+    FrameworkElement AppsPanel(Board current, AppDragging drag)
     {
         var defaultMode = store.DefaultOpenMode;
         var externalBrowser = BrowserName(store.Browser);
+        var layout = store.GetAppLayout(current.Id);
         var outer = new DockPanel { Margin = new(34, 21, 34, 16) };
         var top = new StackPanel();
         DockPanel.SetDock(top, Dock.Top); top.Place(outer);
@@ -199,7 +226,7 @@ public partial class MainWindow
                 bar.ActualWidth < 620 ? Visibility.Collapsed : Visibility.Visible;
         };
         ActionButton("\xE710", "新增应用", () => AppDialog()).Cell(bar, 1).ToolTip = "新增应用  Ctrl+N";
-        var tools = Columns(-1, 0).Place(top, 24);
+        var tools = Columns(-1, 0, 0).Place(top, 24);
         var count = Text("全部应用", 15, Ink, true).Cell(tools, 0);
         var box = new Grid { Width = 228, Height = 37 }.Cell(tools, 1);
         var filter = Field("搜索应用", "搜索名称或网址", 256).Place(box);
@@ -212,7 +239,10 @@ public partial class MainWindow
         top.Margin = new(0, 0, 0, 12);
         var grid = new UniformGrid { Columns = 3, VerticalAlignment = VerticalAlignment.Top };
         var scroll = new ScrollViewer { Content = grid, Margin = new(-7, 0, -7, 0) };
-        scroll.SizeChanged += (_, _) => grid.Columns = Math.Max(2, (int)Math.Floor(scroll.ActualWidth / 195));
+        drag.Watch(scroll);
+        void ResizeGrid() => grid.Columns = layout == AppLayout.List ? 1 :
+            Math.Max(2, (int)(scroll.ActualWidth / (layout == AppLayout.Compact ? 122 : 195)));
+        scroll.SizeChanged += (_, _) => ResizeGrid();
         if (current.TagText.Length > 0)
         {
             var badge = TagBadge(current.TagText, current.TagColor).Place(outer, 6);
@@ -245,36 +275,62 @@ public partial class MainWindow
                 b.HorizontalAlignment = HorizontalAlignment.Center;
                 b.Foreground = Paint(Accent); b.Padding = new(18, 0, 18, 0); b.Place(empty, 22);
             }
-            else foreach (var app in visible) AppCard(app, defaultMode, externalBrowser).Place(grid);
+            else foreach (var app in visible) AppCard(app, defaultMode, externalBrowser, layout, drag).Place(grid);
         }
+        LayoutPicker(layout, next =>
+        {
+            store.SetAppLayout(current.Id, next);
+            layout = next;
+            ResizeGrid();
+            Filter();
+            scroll.ScrollToTop();
+        }).Gap(10).Cell(tools, 2);
+        // Move just the visible card. Its position in filtered results may differ
+        // from the stored index, and recreating every local image is expensive.
+        reorderCards = (id, targetId) =>
+        {
+            var visible = grid.Children.OfType<FrameworkElement>().ToList();
+            int from = visible.FindIndex(card => Equals(card.Tag, id));
+            int to = visible.FindIndex(card => Equals(card.Tag, targetId));
+            if (from < 0 || to < 0) { Filter(); return; }
+            grid.Children.RemoveAt(from);
+            grid.Children.Insert(to, visible[from]);
+        };
         filter.TextChanged += (_, _) => Filter();
         Filter();
         return outer;
     }
 
-    FrameworkElement AppCard(AppEntry app, OpenMode defaultMode, string externalBrowser)
+    FrameworkElement AppCard(AppEntry app, OpenMode defaultMode, string externalBrowser,
+        AppLayout layout, AppDragging drag)
     {
-        var layer = new Grid { Margin = new(7, 7, 7, 8), Height = 157 };
-        var body = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(18, 0, 18, 0) };
-        Art.Tile(app.Icon, 48).Place(body).HorizontalAlignment = HorizontalAlignment.Left;
-        Text(app.Name, 16, Ink, true).Place(body, 17);
-        var address = Columns(-1, 18).Place(body, 5);
-        Text(new Uri(app.Url).Authority, 12.5, Subtle).Cell(address, 0);
+        bool list = layout == AppLayout.List;
+        bool small = layout == AppLayout.Compact;
+        double height = list ? 58 : small ? 108 : 157;
+        var layer = new Grid { Margin = list ? new(7, 4, 7, 4) : small ? new(5) : new(7, 7, 7, 8), Height = height };
+        layer.Tag = app.Id;
         bool inside = OpensInside(app, defaultMode);
-        Symbol(inside ? "\xE737" : "\xE8A7", 12, Subtle).Cell(address, 1);
+        var login = inside && app.ProfileBoardId != null ? boardNames.GetValueOrDefault(app.ProfileBoardId) : null;
+        var body = AppContent(app, layout, inside, externalBrowser, login);
         var button = Ui.Button(body, () => _ = OpenApp(app), "Outline").Label("打开 " + app.Name).Place(layer);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        button.Height = 157; button.Padding = new Thickness(0); button.BorderBrush = Paint(Line);
+        button.Height = height; button.Padding = new Thickness(0); button.BorderBrush = Paint(Line);
         if (HasWallpaper)
         {
             button.Background = Paint("#E9FFFFFF");
             button.BorderBrush = Paint("#CCFFFFFF");
         }
         button.Effect = Shadow(9, 3, .035);
-        button.ToolTip = app.Name + " · " + (inside ? "拾页内打开" : externalBrowser + " 打开") + "\n" + app.Url;
-        var edit = Glyph("\xE712", "编辑 " + app.Name, () => AppDialog(app), 16).Gap(0, 10, 11, 0).Place(layer);
+        button.ToolTip = app.Name + " · " + (inside ? "拾页内打开" : externalBrowser + " 打开") +
+            (login == null ? "" : "\n使用「" + login + "」的登录状态") + "\n" + app.Url +
+            "\n拖动排序，拖到左侧工作台可移动应用";
+        var edit = Glyph("\xE712", "编辑 " + app.Name, () => AppDialog(app), 16)
+            .Gap(0, list ? 0 : small ? 1 : 10, small ? 1 : 11, 0).Place(layer);
         edit.ToolTip = "编辑、移动或删除应用";
-        edit.HorizontalAlignment = HorizontalAlignment.Right; edit.VerticalAlignment = VerticalAlignment.Top;
+        if (small) edit.Width = edit.Height = 25;
+        edit.HorizontalAlignment = HorizontalAlignment.Right;
+        edit.VerticalAlignment = list ? VerticalAlignment.Center : VerticalAlignment.Top;
+        drag.AddApp(layer, button, app);
         return layer;
     }
 

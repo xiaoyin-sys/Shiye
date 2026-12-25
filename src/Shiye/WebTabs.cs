@@ -10,8 +10,7 @@ namespace Shiye;
 
 public partial class MainWindow
 {
-    // A page belongs to the board that opened it for its whole lifetime.
-    // A moved app can therefore have a live page in both the old and new board.
+    // BoardId controls tab visibility. LoginBoardId selects the WebView2 profile.
     sealed class WebTab(AppEntry app, WebTab? opener = null)
     {
         public AppEntry App = app;
@@ -35,7 +34,8 @@ public partial class MainWindow
     {
         foreach (var tab in BoardTabs.Where(t => t.Opener == null))
         {
-            var current = entries.FirstOrDefault(e => e.Id == tab.App.Id && e.Url == tab.App.Url);
+            var current = entries.FirstOrDefault(e => e.Id == tab.App.Id && e.Url == tab.App.Url &&
+                e.LoginBoardId == tab.App.LoginBoardId);
             if (current == null) continue;
             tab.App = current;
             tab.Caption = current.Name;
@@ -46,7 +46,8 @@ public partial class MainWindow
 
     void OpenInside(AppEntry app)
     {
-        var match = BoardTabs.FirstOrDefault(t => t.Opener == null && t.App.Id == app.Id && t.App.Url == app.Url);
+        var match = BoardTabs.FirstOrDefault(t => t.Opener == null && t.App.Id == app.Id &&
+            t.App.Url == app.Url && t.App.LoginBoardId == app.LoginBoardId);
         if (match != null) { SelectTab(match); return; }
         var tab = AddTab(app);
         _ = InitializePage(tab);
@@ -182,14 +183,20 @@ public partial class MainWindow
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
     }
 
+    IEnumerable<WebTab> PagesAffectedByDeletion(string boardId) =>
+        tabs.Where(t => t.App.BoardId == boardId || t.App.LoginBoardId == boardId);
+
     void CloseBoardPages(string boardId)
     {
-        foreach (var tab in tabs.Where(t => t.App.BoardId == boardId).ToList()) ReleasePage(tab);
+        foreach (var tab in PagesAffectedByDeletion(boardId).ToList()) ReleasePage(tab);
+        if (sessionHosts.Remove(boardId, out var host)) CloseSessionHost(host);
     }
 
     void CloseAllPages()
     {
         foreach (var tab in tabs.ToList()) ReleasePage(tab);
+        foreach (var host in sessionHosts.Values.ToList()) CloseSessionHost(host);
+        sessionHosts.Clear();
         activeTab = null;
         updateNavigation = null;
         WebPanel.Visibility = Visibility.Collapsed;

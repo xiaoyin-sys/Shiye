@@ -48,7 +48,7 @@ public sealed partial class LocalStore
                 var apps = ReadRows("""
                     SELECT a.name, a.icon, a.url, h.shortcut FROM apps a
                     LEFT JOIN hotkeys h ON h.app_id = a.id
-                    WHERE a.board_id = $board ORDER BY a.rowid
+                    WHERE a.board_id = $board ORDER BY a.position, a.rowid
                     """, row =>
                     {
                         if (++count > TransferAppLimit)

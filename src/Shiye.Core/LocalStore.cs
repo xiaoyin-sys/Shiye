@@ -9,10 +9,14 @@ public record Board(string Id, string Name)
     public string TagColor { get; init; } = "red";
 }
 public enum OpenMode { Inherit, Internal, External }
+public enum AppLayout { Cards, Compact, List }
 
 public record AppEntry(string Id, string BoardId, string Name, string Icon, string Url)
 {
     public OpenMode OpenMode { get; init; } = OpenMode.Inherit;
+    // Only a reference to an existing local WebView2 profile. Never store site credentials here.
+    public string? ProfileBoardId { get; init; }
+    public string LoginBoardId => ProfileBoardId ?? BoardId;
 }
 
 public sealed partial class LocalStore : IDisposable
@@ -38,6 +42,7 @@ public sealed partial class LocalStore : IDisposable
         try
         {
             _db.Open();
+            _db.CreateFunction<string, string, bool>("shiye_same_origin", SameOrigin, isDeterministic: true);
             using var transaction = _db.BeginTransaction();
             using var schema = Command($"""
                 PRAGMA secure_delete = ON;
@@ -45,7 +50,8 @@ public sealed partial class LocalStore : IDisposable
                     id TEXT NOT NULL PRIMARY KEY,
                     name TEXT NOT NULL,
                     tag_text TEXT NOT NULL DEFAULT '',
-                    tag_color TEXT NOT NULL DEFAULT 'red'
+                    tag_color TEXT NOT NULL DEFAULT 'red',
+                    app_layout {AppLayoutColumn}
                 );
                 CREATE TABLE IF NOT EXISTS board_order (
                     icon_id INTEGER PRIMARY KEY,
@@ -77,9 +83,10 @@ public sealed partial class LocalStore : IDisposable
                     name TEXT NOT NULL,
                     icon TEXT NOT NULL,
                     url TEXT NOT NULL,
-                    open_mode {AppModeColumn}
+                    open_mode {AppModeColumn},
+                    profile_board_id {ProfileBoardColumn},
+                    position INTEGER
                 );
-                CREATE INDEX IF NOT EXISTS apps_by_board ON apps(board_id);
                 CREATE TABLE IF NOT EXISTS hotkeys (
                     app_id TEXT REFERENCES apps(id) ON DELETE CASCADE,
                     shortcut TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(shortcut)) BETWEEN 1 AND 48)
@@ -110,7 +117,16 @@ public sealed partial class LocalStore : IDisposable
             schema.ExecuteNonQuery();
             EnsureColumn("boards", "tag_text", "TEXT NOT NULL DEFAULT ''");
             EnsureColumn("boards", "tag_color", "TEXT NOT NULL DEFAULT 'red'");
+            EnsureColumn("boards", "app_layout", AppLayoutColumn);
             EnsureColumn("apps", "open_mode", AppModeColumn);
+            EnsureColumn("apps", "profile_board_id", ProfileBoardColumn);
+            EnsureColumn("apps", "position", "INTEGER");
+            using var order = Command("""
+                -- In previous releases, rowid was the display order.
+                UPDATE apps SET position = rowid WHERE position IS NULL;
+                CREATE INDEX IF NOT EXISTS apps_by_position ON apps(board_id, position);
+                """);
+            order.ExecuteNonQuery();
             EnsureColumn("account", "default_open_mode", DefaultModeColumn);
             transaction.Commit();
         }
@@ -123,6 +139,10 @@ public sealed partial class LocalStore : IDisposable
 
     private const string AppModeColumn =
         "TEXT NOT NULL DEFAULT 'inherit' CHECK (open_mode IN ('inherit', 'internal', 'external'))";
+    private const string ProfileBoardColumn =
+        "TEXT REFERENCES boards(id) ON DELETE SET NULL CHECK (profile_board_id IS NULL OR profile_board_id <> board_id)";
+    private const string AppLayoutColumn =
+        "TEXT NOT NULL DEFAULT 'cards' CHECK (app_layout IN ('cards', 'compact', 'list'))";
     private const string DefaultModeColumn =
         "TEXT NOT NULL DEFAULT 'internal' CHECK (default_open_mode IN ('internal', 'external'))";
 
@@ -296,20 +316,81 @@ public sealed partial class LocalStore : IDisposable
         }
     }
 
+    public int CountProfileUsers(string boardId) =>
+        ReadRows("SELECT COUNT(*) FROM apps WHERE profile_board_id = $id",
+            row => row.GetInt32(0), ("$id", boardId)).Single();
+
+    public AppLayout GetAppLayout(string boardId) =>
+        ReadRows("SELECT app_layout FROM boards WHERE id = $board", r => r.GetString(0),
+            ("$board", boardId)).SingleOrDefault() switch
+        {
+            "cards" => AppLayout.Cards,
+            "compact" => AppLayout.Compact,
+            "list" => AppLayout.List,
+            _ => throw new InvalidOperationException("工作台已不存在，请刷新后再试。")
+        };
+
+    public void SetAppLayout(string boardId, AppLayout layout)
+    {
+        string value = layout switch
+        {
+            AppLayout.Cards => "cards",
+            AppLayout.Compact => "compact",
+            AppLayout.List => "list",
+            _ => throw new ArgumentException("请选择有效的应用展示方式。")
+        };
+        Change("UPDATE boards SET app_layout = $layout WHERE id = $board", ("$layout", value), ("$board", boardId));
+    }
+
+    public void MoveApp(string boardId, string appId, int index)
+    {
+        lock (_gate)
+        {
+            RequireLogin();
+            using var transaction = _db.BeginTransaction();
+            // Read only the ordering columns, without materializing potentially large icon data.
+            var rows = ReadRows("SELECT id, position FROM apps WHERE board_id = $board ORDER BY position, rowid",
+                r => (Id: r.GetString(0), Position: r.GetInt64(1)), ("$board", boardId)).ToList();
+            int from = rows.FindIndex(row => row.Id == appId);
+            if (from < 0) throw new InvalidOperationException("应用已不在此工作台，请刷新后再试。");
+            if (index < 0 || index >= rows.Count)
+                throw new ArgumentOutOfRangeException(nameof(index), "目标位置超出应用范围。");
+            if (index == from) return;
+
+            var moved = rows[from];
+            rows.RemoveAt(from);
+            rows.Insert(index, moved);
+            using var cmd = Command("UPDATE apps SET position = $position WHERE id = $id");
+            var id = cmd.Parameters.Add("$id", SqliteType.Text);
+            var position = cmd.Parameters.Add("$position", SqliteType.Integer);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (rows[i].Position == i + 1) continue;
+                id.Value = rows[i].Id;
+                position.Value = i + 1;
+                cmd.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        }
+    }
+
+    private const string SelectApps = "SELECT id, board_id, name, icon, url, open_mode, profile_board_id FROM apps";
+
     public IReadOnlyList<AppEntry> GetApps(string boardId) =>
-        ReadRows("SELECT id, board_id, name, icon, url, open_mode FROM apps WHERE board_id = $board ORDER BY rowid",
+        ReadRows(SelectApps + " WHERE board_id = $board ORDER BY position, rowid",
             ReadApp, ("$board", boardId));
 
     public AppEntry? FindApp(string appId) => GetApp(appId);
 
     public AppEntry? GetApp(string id) =>
-        ReadRows("SELECT id, board_id, name, icon, url, open_mode FROM apps WHERE id = $id",
+        ReadRows(SelectApps + " WHERE id = $id",
             ReadApp, ("$id", id)).SingleOrDefault();
 
     private static AppEntry ReadApp(SqliteDataReader row) =>
         new(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4))
         {
-            OpenMode = ReadMode(row.GetString(5))
+            OpenMode = ReadMode(row.GetString(5)),
+            ProfileBoardId = row.IsDBNull(6) ? null : row.GetString(6)
         };
 
     public AppEntry AddApp(string boardId, string name, string icon, string url) =>
@@ -320,8 +401,9 @@ public sealed partial class LocalStore : IDisposable
         var app = new AppEntry(Guid.NewGuid().ToString("N"), boardId, Clean(name, "应用名称", 40),
             CheckIcon(icon), CheckUrl(url)) { OpenMode = mode };
         Change("""
-            INSERT INTO apps(id, board_id, name, icon, url, open_mode)
-            VALUES ($id, $board, $name, $icon, $url, $mode)
+            INSERT INTO apps(id, board_id, name, icon, url, open_mode, position)
+            VALUES ($id, $board, $name, $icon, $url, $mode,
+                (SELECT COALESCE(MAX(position), 0) + 1 FROM apps WHERE board_id = $board))
             """, ("$id", app.Id), ("$board", app.BoardId), ("$name", app.Name), ("$icon", app.Icon),
             ("$url", app.Url), ("$mode", ModeValue(mode)));
         return app;
@@ -342,6 +424,9 @@ public sealed partial class LocalStore : IDisposable
     public void UpdateApp(string id, string boardId, string name, string icon, string url, OpenMode mode) =>
         SaveApp(id, CheckBoardId(boardId), name, icon, url, mode);
 
+    public void UpdateApp(string id, string boardId, string name, string icon, string url, OpenMode mode, bool keepLogin) =>
+        WriteApp(id, CheckBoardId(boardId), name, icon, url, ModeValue(mode), keepLogin);
+
     private static string CheckBoardId(string boardId) =>
         string.IsNullOrWhiteSpace(boardId) ? throw new ArgumentException("请选择应用所属的工作台。") : boardId;
 
@@ -351,14 +436,34 @@ public sealed partial class LocalStore : IDisposable
     public void SaveApp(string id, string? boardId, string name, string icon, string url, OpenMode mode) =>
         WriteApp(id, boardId, name, icon, url, ModeValue(mode));
 
-    // A single update preserves the app ID and lets SQLite reject a deleted destination atomically.
-    private void WriteApp(string id, string? boardId, string name, string icon, string url, string? mode) =>
+    // SQLite evaluates the right-hand sides using the old row. Retain its effective
+    // profile only for same-origin edits, and clear the override when moving home.
+    private void WriteApp(string id, string? boardId, string name, string icon, string url, string? mode,
+        bool keepLogin = true) =>
         Change("""
             UPDATE apps SET board_id = COALESCE($board, board_id), name = $name, icon = $icon, url = $url,
-                            open_mode = COALESCE($mode, open_mode)
+                            open_mode = COALESCE($mode, open_mode),
+                            position = CASE WHEN $board <> board_id
+                                THEN (SELECT COALESCE(MAX(position), 0) + 1 FROM apps WHERE board_id = $board)
+                                ELSE position END,
+                            profile_board_id = CASE WHEN $keep AND shiye_same_origin(url, $url)
+                                THEN NULLIF(COALESCE(profile_board_id, board_id), COALESCE($board, board_id))
+                            END
             WHERE id = $id
             """, ("$board", boardId), ("$name", Clean(name, "应用名称", 40)), ("$icon", CheckIcon(icon)),
-            ("$url", CheckUrl(url)), ("$mode", mode), ("$id", id));
+            ("$url", CheckUrl(url)), ("$mode", mode), ("$keep", keepLogin), ("$id", id));
+
+    public static bool SameOrigin(string original, string candidate)
+    {
+        try
+        {
+            var first = new Uri(CheckUrl(original));
+            var second = new Uri(CheckUrl(candidate));
+            return first.Scheme == second.Scheme && first.Port == second.Port
+                && string.Equals(first.IdnHost, second.IdnHost, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or UriFormatException) { return false; }
+    }
 
     public void DeleteApp(string id) =>
         Change("DELETE FROM apps WHERE id = $id", ("$id", id));

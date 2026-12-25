@@ -45,8 +45,12 @@ public partial class MainWindow
         location.Height = 33;
         var icon = Symbol("\xE774", 14, Muted).Cell(address, 0);
         var host = Text("", 13, Ink).Gap(6).Cell(address, 1);
-        var name = Text(board!.Name, 13, Muted, true).Gap(0, 0, 10).Cell(toolbar, 4);
-        name.MaxWidth = 116; name.ToolTip = "当前工作台 · " + board.Name;
+        string? sourceBoard = tab.App.ProfileBoardId == null ? null : boardNames.GetValueOrDefault(tab.App.LoginBoardId);
+        var name = Text(sourceBoard == null ? board!.Name : $"登录 · {sourceBoard}",
+            13, sourceBoard == null ? Muted : Accent, true).Gap(0, 0, 10).Cell(toolbar, 4);
+        name.MaxWidth = 158;
+        name.ToolTip = "当前工作台 · " + board!.Name +
+            (sourceBoard == null ? "" : $"\n此标签页使用「{sourceBoard}」的网站登录状态");
         var content = Row();
         Symbol("\xE8A7", 14, Accent).Place(content);
         Text("在外部浏览器打开", 13, Accent, true).Gap(7).Place(content);

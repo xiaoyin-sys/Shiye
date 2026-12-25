@@ -107,7 +107,13 @@ internal static class Ui
         new() { Color = Color.FromRgb(51, 43, 140), BlurRadius = blur, ShadowDepth = depth, Direction = 270, Opacity = opacity };
 }
 
-internal record IconData(string Key, string Name, string Color, string Path);
+internal enum IconGroup { Platforms, Models, General }
+
+internal record IconData(string Key, string Name, string Color, string Path = "", bool Model = false)
+{
+    public bool IsPlatform => Path.Length == 0;
+    public IconGroup Group => Model ? IconGroup.Models : IsPlatform ? IconGroup.Platforms : IconGroup.General;
+}
 internal static class Art
 {
     public static readonly IconData[] Icons = [
@@ -126,13 +132,55 @@ internal static class Art
         new("mail","邮箱","#E76B3F","M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5 M3 6L12 13L21 6"),
         new("shield","安全","#5B6B90","M12 2L21 6V11 Q21 18 12 22 Q3 18 3 11V6Z M8 12L11 15L16 9"),
         new("check","任务","#537BC7","M19 13V19Q19 21 17 21H5Q3 21 3 19V7Q3 5 5 5H14 M8 11L12 15L22 4"),
-        new("grid","平台","#9852AB","M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z")
+        new("grid","平台","#9852AB","M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z"),
+        new("aliyun", "阿里云", "#FF6A00"),
+        new("tencentcloud", "腾讯云", "#006EFF"),
+        new("feishu", "飞书", "#1456F0"),
+        new("gitlab", "GitLab", "#FC6D26"),
+        new("github", "GitHub", "#24292F"),
+        new("gitee", "Gitee", "#C71D23"),
+        new("docker", "Docker", "#2396ED"),
+        new("kubernetes", "Kubernetes", "#326DE6"),
+        new("jenkins", "Jenkins", "#D33833"),
+        new("chatgpt", "ChatGPT", "#10A37F", Model: true),
+        new("claude", "Claude", "#D97757", Model: true),
+        new("gemini", "Gemini", "#4285F4", Model: true),
+        new("grok", "Grok", "#18181B", Model: true),
+        new("copilot", "Copilot", "#1574D7", Model: true),
+        new("perplexity", "Perplexity", "#20808D", Model: true),
+        new("llama", "Llama", "#0866FF", Model: true),
+        new("mistral", "Mistral", "#FF7000", Model: true),
+        new("deepseek", "DeepSeek", "#4D6BFE", Model: true),
+        new("qwen", "通义千问", "#615CED", Model: true),
+        new("doubao", "豆包", "#3D84FF", Model: true),
+        new("kimi", "Kimi", "#1783FF", Model: true),
+        new("yuanbao", "腾讯元宝", "#00B776", Model: true),
+        new("wenxin", "文心一言", "#4C60F9", Model: true),
+        new("zhipu", "智谱 GLM", "#3859FF", Model: true),
+        new("minimax", "MiniMax", "#FF5747", Model: true)
     ];
 
     public static Border Tile(string key, double size = 46, bool solid = false)
     {
         if (LocalIcons.TryTile(key, size) is { } custom) return custom;
         var data = Icons.FirstOrDefault(i => i.Key == key) ?? Icons[0];
+        if (data.IsPlatform)
+        {
+            // Only the built-in catalogue supplies resource names, never an imported string or URL.
+            var uri = new Uri($"pack://application:,,,/Shiye;component/Assets/Platforms/{data.Key}.png");
+            var edge = size * (size <= 24 || data.Key == "jenkins" ? .82 : .68);
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.UriSource = uri;
+            image.DecodePixelWidth = (int)Math.Ceiling(edge * 3);
+            image.EndInit();
+            image.Freeze();
+            var mark = new Image { Width = edge, Height = edge, Source = image };
+            RenderOptions.SetBitmapScalingMode(mark, BitmapScalingMode.HighQuality);
+            var badge = Ui.Box(mark, "#13" + data.Color[1..], size * .272);
+            badge.Width = badge.Height = size;
+            return badge;
+        }
         var shape = new Path
         {
             Data = Geometry.Parse(data.Path),

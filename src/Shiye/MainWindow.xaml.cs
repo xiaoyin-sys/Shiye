@@ -96,7 +96,7 @@ public partial class MainWindow : Window
     {
         if (transferring) { e.Handled = true; return; }
         if (RecordShortcut(e)) return;
-        if (Mouse.Captured is Button { Tag: Board } row)
+        if (Mouse.Captured is Button { Tag: Board or AppEntry } row)
         {
             if (e.Key == Key.Escape) row.ReleaseMouseCapture();
             e.Handled = true;
@@ -159,6 +159,9 @@ public partial class MainWindow : Window
 
     void Account()
     {
+        Dragging = null;
+        reorderCards = null;
+        boardNames = new Dictionary<string, string>();
         wallpaper = null;
         wallpaperBrush = null;
         SyncHotkeys(signedIn: false);

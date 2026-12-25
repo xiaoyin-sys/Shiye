@@ -24,7 +24,7 @@ public sealed partial class LocalStore
         ReadRows("""
             SELECT a.id, a.name, b.name
             FROM apps a JOIN boards b ON b.id = a.board_id JOIN board_order o ON o.board_id = b.id
-            ORDER BY o.position IS NULL, o.position, o.icon_id, a.rowid
+            ORDER BY o.position IS NULL, o.position, o.icon_id, a.position, a.rowid
             """, row => new AppShortcutTarget(row.GetString(0), row.GetString(1), row.GetString(2)));
 
     public IReadOnlyDictionary<string, string> GetAppHotkeys() =>

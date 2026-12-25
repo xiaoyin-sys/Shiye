@@ -14,6 +14,7 @@ public partial class MainWindow
     // One environment, one persistent WebView2 profile per board. Never use the
     // default browser profile, even when the runtime cannot create a named one.
     Task<CoreWebView2Environment>? webEnvironment;
+    readonly Dictionary<string, CoreWebView2CompositionController?> sessionHosts = [];
     string WebRoot => Path.Combine(store.DataDirectory, "WebView2");
     readonly HashSet<string> cleaning = [];
 
@@ -30,6 +31,51 @@ public partial class MainWindow
         var options = env.CreateCoreWebView2ControllerOptions();
         options.ProfileName = "Shiye_" + id;
         return options;
+    }
+
+    // Closing the final tab of a profile can discard its session-only cookies,
+    // even while another workspace is open. Keep a blank, invisible controller
+    // for each visited profile until deletion, logout or exit. Never load a URL.
+    async Task KeepBrowserSession(CoreWebView2Environment env, string id)
+    {
+        if (!sessionHosts.TryAdd(id, null)) return;
+        var token = session.Token;
+        CoreWebView2CompositionController? pending = null;
+        try
+        {
+            var options = ProfileOptions(env, id);
+            pending = await env.CreateCoreWebView2CompositionControllerAsync(new WindowInteropHelper(this).Handle, options);
+            if (closing || token.IsCancellationRequested || webEnvironment?.IsCompletedSuccessfully != true ||
+                webEnvironment.Result != env || !sessionHosts.ContainsKey(id)) return;
+            pending.IsVisible = false;
+            var host = pending;
+            host.CoreWebView2.ProcessFailed += (_, args) =>
+            {
+                if (sessionHosts.GetValueOrDefault(id) != host ||
+                    args.ProcessFailedKind != CoreWebView2ProcessFailedKind.BrowserProcessExited) return;
+                sessionHosts.Remove(id);
+                if (webEnvironment?.IsCompletedSuccessfully == true && webEnvironment.Result == env) webEnvironment = null;
+            };
+            sessionHosts[id] = host;
+            pending = null;
+            await host.CoreWebView2.TrySuspendAsync();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            if (preview) Console.Error.WriteLine(ex);
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested && sessionHosts.GetValueOrDefault(id) == null) sessionHosts.Remove(id);
+            CloseSessionHost(pending);
+        }
+    }
+
+    static void CloseSessionHost(CoreWebView2CompositionController? host)
+    {
+        try { host?.Close(); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
     void CleanDeletedProfiles()
@@ -91,7 +137,7 @@ public partial class MainWindow
         {
             var env = await EnvironmentForPages();
             if (closing || tab.Closed) return;
-            var options = ProfileOptions(env, tab.App.BoardId);
+            var options = ProfileOptions(env, tab.App.LoginBoardId);
             var view = new WebView2CompositionControl();
             tab.View = view;
             tab.Host.Children.Insert(0, view);
@@ -101,6 +147,7 @@ public partial class MainWindow
             var core = view.CoreWebView2;
             if (!string.Equals(core.Profile.ProfileName, options.ProfileName, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("无法使用独立的网站资料。");
+            _ = KeepBrowserSession(env, tab.App.LoginBoardId);
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;

@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>拾页</Product>
     <Description>拾页 · 个人工作台</Description>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4191.47" />
@@ -18,6 +18,8 @@
     <InternalsVisibleTo Include="DesktopTests" />
     <Resource Include="Assets\Shiye.ico" />
     <Resource Include="Assets\Wallpapers\*.jpg" />
+    <Resource Include="Assets\Platforms\*.png" />
+    <Content Include="Assets\Platforms\SOURCES.md" Link="Platform-Icon-Sources.md" CopyToOutputDirectory="PreserveNewest" />
     <Resource Include="..\..\extension\icons\128.png" Link="Assets\Brand.png" />
     <ProjectReference Include="..\Shiye.Core\Shiye.Core.csproj" />
     <ProjectReference Include="..\Shiye.Browser\Shiye.Browser.csproj" />

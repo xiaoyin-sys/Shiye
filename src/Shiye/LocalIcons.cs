@@ -10,6 +10,14 @@ namespace Shiye;
 
 internal static class LocalIcons
 {
+    internal static string DroppedFile(IDataObject drop)
+    {
+        if (drop.GetData(DataFormats.FileDrop, false) is not string[] { Length: 1 } paths ||
+            !Path.IsPathFullyQualified(paths[0]) || !File.Exists(paths[0]))
+            throw new ArgumentException("请一次拖入一张本地图片。");
+        return paths[0];
+    }
+
     internal static string Load(string path)
     {
         try

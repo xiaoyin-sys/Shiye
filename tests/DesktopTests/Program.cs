@@ -36,6 +36,15 @@ static partial class Program
         try
         {
             Show();
+            if (args is ["--apps"])
+            {
+                CheckBrandIcons();
+                CheckAppLayouts();
+                CheckOpenModes();
+                CheckWebViews();
+                Console.WriteLine($"App tests passed with {checks} assertions");
+                return 0;
+            }
             if (args is ["--wallpaper"])
             {
                 CheckWallpaperImages();
@@ -68,7 +77,7 @@ static partial class Program
             Check(!singleBoard.IsEnabled && All<TextBlock>(singleBoard, includeDisabled: true).Any(t => t.Text == "日常办公"));
             Set("应用名称", "报销系统");
             Set("应用链接", "https://finance.example.com");
-            Click("财务图标");
+            Click("通用图标"); Click("财务图标");
             Snap("add");
             Click("添加应用");
             var board = store.GetBoards().Single();
@@ -131,6 +140,8 @@ static partial class Program
             CheckBoardDeletion();
             CheckTrayAndShortcuts();
             CheckTags();
+            CheckBrandIcons();
+            CheckAppLayouts();
             CheckWallpaperImages();
             CheckWallpaperUi();
             CheckTransfers();
@@ -490,15 +501,23 @@ static partial class Program
         Check(All<TextBlock>(destination).Any(t => t.Text == other.Name));
         pickedImage = Path.Combine(folder, "图标.png");
         File.WriteAllText(pickedImage, "not an image");
-        Click("选择本地图片");
-        Check(Find<Button>("选择本地图片") != null && All<TextBlock>().Any(t => t.Text.Contains("图片损坏")));
+        Click("上传图片");
+        Check(Find<Button>("上传图片") != null && All<TextBlock>().Any(t => t.Text.Contains("图片损坏")));
         File.Copy(Path.Combine(AppContext.BaseDirectory, "extension", "icons", "128.png"), pickedImage, true);
-        Click("选择本地图片");
-        Check(Find<Button>("更换本地图片") != null && HasCustomIcon());
+        var dropped = new DataObject();
+        dropped.SetData(DataFormats.FileDrop, new[] { pickedImage, pickedImage });
+        try { LocalIcons.DroppedFile(dropped); Check(false); }
+        catch (ArgumentException ex) { Check(ex.Message.Contains("一张")); }
+        dropped.SetData(DataFormats.FileDrop, new[] { pickedImage });
+        Check(Find<Button>("上传图片")!.AllowDrop && LocalIcons.DroppedFile(dropped) == pickedImage);
+        Click("上传图片");
+        Check(Find<Button>("更换图片") != null && HasCustomIcon());
         File.Delete(pickedImage);
         pickedImage = null;
-        Click("更换本地图片");
+        Click("更换图片");
         Check(HasCustomIcon());
+        Click("AI 大模型");
+        Check(Find<Button>("更换图片") != null && HasCustomIcon());
         Snap("move");
         Set("应用链接", "invalid");
         Click("保存并移动");
@@ -507,7 +526,7 @@ static partial class Program
         Click("保存并移动");
         var moved = store.GetApps(other.Id).Single();
         Check(store.GetApps(board.Id).Count == 0 && store.LastBoardId == other.Id);
-        Check(moved == (original with { BoardId = other.Id, Icon = moved.Icon }));
+        Check(moved == (original with { BoardId = other.Id, ProfileBoardId = board.Id, Icon = moved.Icon }));
         Check(AppIcon.TryDecode(moved.Icon, out _) && HasCustomIcon());
         win.Close(); Flush(); Show();
         Check(store.LastBoardId == other.Id && store.GetApps(other.Id).Single() == moved && HasCustomIcon());
@@ -517,7 +536,7 @@ static partial class Program
         Click("保存并移动");
         Check(store.GetApps(board.Id).Single().Icon == moved.Icon && store.GetApps(other.Id).Count == 0);
         Click("编辑 费用报销");
-        Click("财务图标");
+        Click("通用图标"); Click("财务图标");
         Click("保存修改");
         Check(store.GetApps(board.Id).Single() == original && !HasCustomIcon());
         CheckImageFormats(other);
@@ -533,7 +552,7 @@ static partial class Program
         Set("应用链接", "https://test.example.com");
         Find<ComboBox>("所属工作台")!.SelectedValue = other.Id;
         pickedImage = Path.GetFullPath(Path.Combine("src", "Shiye", "Assets", "Shiye.ico"));
-        Click("选择本地图片");
+        Click("上传图片");
         Check(HasCustomIcon());
         var pixels = BitmapSource.Create(512, 256, 96, 96, PixelFormats.Bgr24, null, new byte[512 * 256 * 3], 512 * 3);
         foreach (var encoder in new BitmapEncoder[] { new BmpBitmapEncoder(), new GifBitmapEncoder(),
@@ -542,13 +561,13 @@ static partial class Program
             pickedImage = Path.Combine(folder, "test." + encoder.CodecInfo.FileExtensions.Split(',')[0].TrimStart('.'));
             encoder.Frames.Add(BitmapFrame.Create(pixels));
             using (var stream = File.Create(pickedImage)) encoder.Save(stream);
-            Click("更换本地图片");
+            Click("更换图片");
             var icon = All<Border>().Select(b => b.Background).OfType<ImageBrush>().Single();
             Check(icon.ImageSource is BitmapSource { PixelWidth: 192, PixelHeight: 96 });
             File.Delete(pickedImage);
         }
         using (var large = File.Create(pickedImage)) large.SetLength(10 * 1024 * 1024 + 1);
-        Click("更换本地图片");
+        Click("更换图片");
         Check(All<TextBlock>().Any(t => t.Text.Contains("不超过 10 MB")) && HasCustomIcon());
         pickedImage = null;
         Click("添加应用");

@@ -112,12 +112,15 @@ public partial class MainWindow
 
     void ConfirmDeleteBoard(Board deleting)
     {
-        int count;
-        try { count = store.CountApps(deleting.Id); }
+        int count, linked;
+        try { count = store.CountApps(deleting.Id); linked = store.CountProfileUsers(deleting.Id); }
         catch (Exception ex) { Toast(Explain(ex)); return; }
-        int pages = WebTabCount(deleting.Id);
+        int pages = PagesAffectedByDeletion(deleting.Id).Count();
+        int elsewhere = pages - WebTabCount(deleting.Id);
         string impact = count == 0 ? "该工作台中没有应用。" : $"将删除 {count} 个应用入口。";
         impact += $"\n将关闭 {pages} 个拾页内的标签页，清除此工作台的网站登录状态和缓存。";
+        if (elsewhere > 0) impact += $"其中 {elsewhere} 个标签页位于其他工作台。";
+        if (linked > 0) impact += $"\n其他工作台中有 {linked} 个应用沿用这里的登录状态。删除后它们将改用各自工作台的登录状态。";
         if (pages > 0) impact += "请先保存未完成的内容。";
         Confirm("删除工作台", $"确定删除工作台「{deleting.Name}」吗？\n{impact}此操作无法撤销。", "确认删除", () =>
         {
@@ -167,6 +170,8 @@ public partial class MainWindow
         ToolTipService.SetShowOnDisabled(destination, true);
         Text("应用链接", 14, Ink, true).Place(Form, 16);
         var link = Field("应用链接", "https://example.com", 8192, editing?.Url ?? "").Place(Form, 7);
+        var loginPanel = new StackPanel().Place(Form);
+        var login = editing == null ? null : new AppLoginChoice(this, loginPanel, editing);
         var modeHeader = Columns(-1, 0).Place(Form, 16);
         Text("打开方式", 14, Ink, true).Cell(modeHeader, 0);
         var hint = Text("", 12, Muted).Cell(modeHeader, 1);
@@ -176,14 +181,15 @@ public partial class MainWindow
         OpenModePicker(mode, allowInherit: true, value =>
         {
             mode = value;
+            login?.ShowBrowserHint((value == OpenMode.Inherit ? global : value) == OpenMode.External);
             hint.Text = value switch
             {
-                OpenMode.Internal => "网站登录状态按工作台隔离，无需扩展",
+                OpenMode.Internal => "在拾页标签页中打开，无需扩展",
                 OpenMode.External => $"使用 {browserName} 的登录状态",
                 _ => global == OpenMode.Internal ? "当前默认在拾页内打开" : $"当前默认使用 {browserName}"
             };
         }).Place(Form, 7);
-        var selection = IconPicker(editing?.Icon ?? Art.Icons[0].Key);
+        var selection = IconPicker(editing?.Icon);
         var error = ErrorLine(Form);
         name.TextChanged += (_, _) => error.Visibility = Visibility.Collapsed;
         link.TextChanged += (_, _) => error.Visibility = Visibility.Collapsed;
@@ -194,7 +200,7 @@ public partial class MainWindow
                 if (destination.SelectedItem is not Board selected)
                     throw new ArgumentException("请选择所属工作台。");
                 if (editing == null) store.AddApp(selected.Id, name.Text, selection(), link.Text, mode);
-                else store.UpdateApp(editing.Id, selected.Id, name.Text, selection(), link.Text, mode);
+                else SaveEditedApp(editing, selected, name.Text, selection(), link.Text, mode, login!.Keep);
                 Dashboard(selected.Id);
                 Toast(editing == null ? "应用已添加" : selected.Id == editing.BoardId
                     ? "应用已更新" : $"已将「{name.Text.Trim()}」移至「{selected.Name}」");
@@ -205,8 +211,17 @@ public partial class MainWindow
             store.DeleteApp(editing.Id); Dashboard(target.Id); Toast("应用已删除");
         }));
         if (editing != null)
-            destination.SelectionChanged += (_, _) => save.Content =
-                Equals(destination.SelectedValue, editing.BoardId) ? "保存修改" : "保存并移动";
+        {
+            void RefreshMove()
+            {
+                if (destination.SelectedItem is not Board selected) return;
+                save.Content = selected.Id == editing.BoardId ? "保存修改" : "保存并移动";
+                login!.Show(selected, link.Text);
+            }
+            destination.SelectionChanged += (_, _) => RefreshMove();
+            link.TextChanged += (_, _) => RefreshMove();
+            RefreshMove();
+        }
         FocusLater(name);
     }
 
@@ -245,42 +260,95 @@ public partial class MainWindow
         return row;
     }
 
-    Func<string> IconPicker(string selection)
+    Func<string> IconPicker(string? initial)
     {
-        Text("选择图标", 14, Ink, true).Place(Form, 16);
-        var icons = new UniformGrid { Rows = 2, Columns = 8 }.Place(Form, 7);
-        var localRow = Columns(40, -1, 0);
+        string selection = initial ?? Art.Icons[0].Key;
+        var header = Columns(0, -1, 0).Place(Form, 14);
+        Text("选择图标", 14, Ink, true).Cell(header, 0);
+        var categories = Row().Gap(14).Cell(header, 1);
+        var iconName = Text("", 12.5, Accent, true).Cell(header, 2);
+        var icons = new UniformGrid().Place(Form, 6);
+        var localRow = Columns(40, -1);
         var thumbnail = new Border { Width = 36, Height = 36 }.Cell(localRow, 0);
-        var caption = Text("", 14, Ink, true).Gap(10).Cell(localRow, 1);
-        var detail = Text("", 12, Muted).Cell(localRow, 2);
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center }.Gap(10).Cell(localRow, 1);
+        var caption = Text("", 14, Accent, true).Place(info);
+        var detail = Text("", 12, Muted).Place(info, 2);
         var local = new Button
         {
             Content = localRow,
-            Height = 56,
+            Height = 61, AllowDrop = true,
             Padding = new(10, 0, 16, 0),
             HorizontalContentAlignment = HorizontalAlignment.Stretch
-        }.Place(Form, 10);
+        }.Place(Form, 8);
         local.SetResourceReference(StyleProperty, "Outline");
         var iconError = ErrorLine(Form);
-        local.Click += (_, _) => PickLocal();
-        foreach (var icon in Art.Icons)
+        local.Click += (_, _) => PickLocal(null);
+        local.DragOver += (_, e) =>
         {
-            var pick = Ui.Button(Art.Tile(icon.Key, 34), () => { selection = icon.Key; Indicate(); }).Place(icons);
-            pick.Label(icon.Name + "图标");
-            pick.Tag = icon.Key; pick.ToolTip = icon.Name;
-            pick.Width = 46; pick.Height = 46; pick.Margin = new(0, 3, 0, 3);
-            pick.Padding = new Thickness(3);
-            pick.BorderThickness = new(1.5);
+            e.Handled = true;
+            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop, false)
+                ? e.AllowedEffects & DragDropEffects.Copy : DragDropEffects.None;
+            if (e.Effects != DragDropEffects.None) local.Background = Paint("#EDEAFF");
+        };
+        void RestoreBackground() =>
+            local.Background = Paint(selection.StartsWith(AppIcon.PngPrefix, StringComparison.Ordinal) ? "#F5F4FF" : "White");
+        local.DragLeave += (_, _) => RestoreBackground();
+        local.Drop += (_, e) =>
+        {
+            e.Handled = true;
+            RestoreBackground();
+            e.Effects = e.AllowedEffects.HasFlag(DragDropEffects.Copy) && PickLocal(e.Data)
+                ? DragDropEffects.Copy : DragDropEffects.None;
+        };
+
+        foreach (var (group, label) in new[] { (IconGroup.Platforms, "常用平台"), (IconGroup.Models, "AI 大模型"),
+            (IconGroup.General, "通用图标") })
+        {
+            var tab = Ui.Button(label, () => ShowGroup(group)).Gap(0, 0, 4).Place(categories);
+            tab.Tag = group;
+            tab.FontSize = 13; tab.Height = 30; tab.Padding = new(9, 0, 9, 0);
         }
-        void PickLocal()
+        void ShowGroup(IconGroup group)
+        {
+            foreach (Button tab in categories.Children)
+            {
+                bool current = Equals(tab.Tag, group);
+                tab.Background = current ? Paint("#EFEDFF") : Brushes.Transparent;
+                tab.Foreground = Paint(current ? Accent : Muted);
+                System.Windows.Automation.AutomationProperties.SetItemStatus(tab, current ? "已选择" : "");
+            }
+            bool wide = group == IconGroup.Platforms;
+            icons.Columns = wide ? 3 : 8;
+            icons.Children.Clear();
+            foreach (var icon in Art.Icons.Where(i => i.Group == group))
+            {
+                var content = new StackPanel { Orientation = wide ? Orientation.Horizontal : Orientation.Vertical };
+                Art.Tile(icon.Key, wide ? 29 : 31).Place(content).HorizontalAlignment = HorizontalAlignment.Center;
+                var title = Text(icon.Name, wide ? 13 : 11.5);
+                if (wide) title.Gap(9).Place(content);
+                else new Viewbox { Child = title, StretchDirection = StretchDirection.DownOnly, Height = 16, MaxWidth = 52 }
+                    .Place(content, 3);
+                var pick = Ui.Button(content, () => { selection = icon.Key; Indicate(); }).Place(icons);
+                pick.Label(icon.Name + "图标");
+                pick.Tag = icon.Key; pick.ToolTip = icon.Name;
+                pick.Height = wide ? 40 : 61; pick.Margin = new(1);
+                pick.Padding = wide ? new(9, 0, 0, 0) : new(0);
+                pick.HorizontalContentAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+                pick.BorderThickness = new(1.5);
+            }
+            Indicate();
+        }
+        bool PickLocal(IDataObject? drop)
         {
             try
             {
-                if (chooseIcon() is not { } path) return;
+                string? path = drop == null ? chooseIcon() : LocalIcons.DroppedFile(drop);
+                if (path == null) return false;
                 selection = LocalIcons.Load(path);
                 Indicate();
+                return true;
             }
-            catch (Exception ex) { Fail(iconError, Explain(ex)); }
+            catch (Exception ex) { Fail(iconError, Explain(ex)); return false; }
         }
         void Indicate()
         {
@@ -294,15 +362,16 @@ public partial class MainWindow
             }
             var tile = LocalIcons.TryTile(selection, 36);
             bool custom = tile != null;
+            iconName.Text = custom ? "本地图片" : Art.Icons.FirstOrDefault(i => i.Key == selection)?.Name ?? "";
             thumbnail.Child = tile ?? Box(Symbol("\xEB9F", 18, Accent), "#EFEDFF");
-            caption.Text = custom ? "更换本地图片" : "选择本地图片";
+            caption.Text = custom ? "更换图片" : "上传图片";
             local.Label(caption.Text);
-            local.BorderBrush = Paint(custom ? Accent : Line);
-            local.Background = Paint(custom ? "#F5F4FF" : "White");
-            detail.Text = custom ? "已选中 · 保存后无需保留原图" : "PNG、JPG、GIF、BMP、ICO · 最大 10 MB";
-            detail.Foreground = Paint(custom ? Accent : Muted);
+            local.BorderBrush = Paint(custom ? Accent : "#D5D0FA");
+            RestoreBackground();
+            detail.Text = custom ? "已选中 · 保存后无需保留原图，拖入新图片即可替换" :
+                "可拖入 · PNG、JPG、GIF、BMP、ICO · 最大 10 MB · 仅存本机";
         }
-        Indicate();
+        ShowGroup(Art.Icons.FirstOrDefault(i => i.Key == initial)?.Group ?? IconGroup.Platforms);
         return () => selection;
     }
 
@@ -402,7 +471,7 @@ public partial class MainWindow
             mode = value;
             bool inside = mode == OpenMode.Internal;
             hint.Text = inside
-                ? "网页在拾页标签页中打开，各工作台独立保存网站登录状态，无需扩展。"
+                ? "默认按工作台独立登录，移动应用时可沿用原登录，无需扩展。"
                 : "使用下方浏览器和扩展打开应用。各工作台共用浏览器的网站登录状态。";
             extra.Visibility = inside ? Visibility.Visible : Visibility.Collapsed;
             configure.Content = expanded ? "收起" : "配置外部浏览器";

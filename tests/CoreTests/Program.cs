@@ -10,7 +10,9 @@ try
     AccountTests(Path.Combine(temp.FullName, "账号测试"));
     BoardTests(Path.Combine(temp.FullName, "工作台测试"));
     BoardOrderTests(Path.Combine(temp.FullName, "工作台排序"));
+    AppOrderTests(Path.Combine(temp.FullName, "应用排序和布局"));
     MoveTests(Path.Combine(temp.FullName, "应用移动和本地图标"));
+    MoveLoginTests(Path.Combine(temp.FullName, "移动时选择网页登录"));
     OpenModeTests(Path.Combine(temp.FullName, "打开方式与工作台清理"));
     WallpaperTests(Path.Combine(temp.FullName, "背景设置"));
     HotkeyTests(Path.Combine(temp.FullName, "快捷键"));
@@ -148,24 +150,25 @@ void BoardTests(string directory)
     }
 }
 
-void BoardOrderTests(string directory)
+static void ExecuteFixtureSql(string directory, string sql)
 {
-    // Simulate v1.1 with non-contiguous rowids and a saved app.
     Directory.CreateDirectory(directory);
     var connection = new SqliteConnectionStringBuilder
     {
         DataSource = Path.Combine(directory, "shiye.db"),
         Pooling = false
     }.ToString();
-    void Execute(string sql)
-    {
-        using var db = new SqliteConnection(connection);
-        db.Open();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = sql;
-        cmd.ExecuteNonQuery();
-    }
-    Execute("""
+    using var db = new SqliteConnection(connection);
+    db.Open();
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = sql;
+    cmd.ExecuteNonQuery();
+}
+
+void BoardOrderTests(string directory)
+{
+    // Simulate v1.1 with non-contiguous rowids and a saved app.
+    ExecuteFixtureSql(directory, """
         CREATE TABLE boards (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL);
         INSERT INTO boards(rowid, id, name) VALUES (2, 'a', '一'), (5, 'b', '二'), (7, 'c', '三'), (8, 'd', '四');
         CREATE TABLE apps (
@@ -211,7 +214,7 @@ void BoardOrderTests(string directory)
             "中间插入、重命名、删除后顺序稳定，新增工作台位于末尾");
         Require(store.LastBoardId == b.Id && store.GetApps(b.Id).Single() == app, "保留当前选中工作台及应用");
     }
-    Execute("""
+    ExecuteFixtureSql(directory, """
         CREATE TRIGGER fail_move BEFORE UPDATE ON board_order WHEN NEW.board_id = 'b'
         BEGIN SELECT RAISE(ABORT, '模拟移动失败'); END;
         """);
@@ -223,6 +226,76 @@ void BoardOrderTests(string directory)
             "重启仍保留工作台顺序、图标和应用");
         Throws<SqliteException>(() => store.MoveBoard(last.Id, 0));
         Require(store.GetBoards().SequenceEqual([d, b, c, last]), "排序写入中断时原子回滚");
+    }
+}
+
+void AppOrderTests(string directory)
+{
+    ExecuteFixtureSql(directory, """
+        CREATE TABLE boards (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL);
+        INSERT INTO boards VALUES ('a', '一'), ('b', '二');
+        CREATE TABLE apps (
+            id TEXT NOT NULL PRIMARY KEY,
+            board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, icon TEXT NOT NULL, url TEXT NOT NULL,
+            open_mode TEXT NOT NULL DEFAULT 'inherit'
+        );
+        INSERT INTO apps(rowid, id, board_id, name, icon, url) VALUES
+            (2, 'x', 'a', 'X', 'box', 'https://example.org/'),
+            (5, 'y', 'a', 'Y', 'box', 'https://example.org/'),
+            (9, 'z', 'a', 'Z', 'box', 'https://example.org/'),
+            (19, 'q', 'b', 'Q', 'box', 'https://example.org/');
+        """);
+    string added;
+    using (var store = new LocalStore(directory))
+    {
+        Throws<InvalidOperationException>(() => store.GetAppLayout("a"));
+        Throws<InvalidOperationException>(() => store.SetAppLayout("a", AppLayout.List));
+        Throws<InvalidOperationException>(() => store.MoveApp("a", "x", 1));
+        store.Register("测试", "Work&123", true);
+        Require(store.GetApps("a").Select(a => a.Id).SequenceEqual(["x", "y", "z"])
+            && store.GetAppLayout("a") == AppLayout.Cards, "旧应用按原顺序以卡片展示");
+        store.SetAppLayout("a", AppLayout.Compact);
+        store.SetAppLayout("b", AppLayout.List);
+        Throws<InvalidOperationException>(() => store.GetAppLayout("missing"));
+        Throws<InvalidOperationException>(() => store.SetAppLayout("missing", AppLayout.Cards));
+        Throws<ArgumentException>(() => store.SetAppLayout("a", (AppLayout)123));
+        store.SetAppHotkey("z", "Ctrl+Alt+Z");
+        store.MoveApp("a", "x", 2);
+        Require(store.GetApps("a").Select(a => a.Id).SequenceEqual(["y", "z", "x"]), "应用向后移动到末尾");
+        store.MoveApp("a", "z", 0);
+        store.MoveApp("a", "z", 0);
+        Throws<ArgumentOutOfRangeException>(() => store.MoveApp("a", "z", -1));
+        Throws<ArgumentOutOfRangeException>(() => store.MoveApp("a", "z", 3));
+        Throws<InvalidOperationException>(() => store.MoveApp("a", "q", 0));
+        Throws<InvalidOperationException>(() => store.MoveApp("a", "missing", 0));
+        store.UpdateApp("z", "a", "Z2", "box", "https://example.org/z");
+        Require(store.GetApps("a").Select(a => a.Id).SequenceEqual(["z", "y", "x"])
+            && store.GetAppHotkeys()["z"] == "Ctrl+Alt+Z", "应用前移后，原地拖动、非法输入和编辑均保留顺序与快捷键");
+        store.UpdateApp("x", "b", "X", "box", "https://example.org/");
+        Require(store.GetApps("b").Select(a => a.Id).SequenceEqual(["q", "x"])
+            && store.GetApp("x")!.LoginBoardId == "a", "较早创建的应用移入目标工作台末尾，同时保留原登录");
+        added = store.AddApp("a", "新建", "box", "https://example.org/").Id;
+        Require(store.GetShortcutTargets().Select(t => t.AppId).SequenceEqual(["z", "y", added, "q", "x"]),
+            "快捷键选择列表沿用应用顺序，新应用追加至所属工作台末尾");
+        string file = Path.Combine(directory, "排序.shiye");
+        store.ExportBoards(file, ["a"]);
+        var imported = store.ImportBoards(store.ReadTransfer(file), false).Boards.Single();
+        Require(store.GetApps(imported.Id).Select(a => a.Name).SequenceEqual(["Z2", "Y", "新建"])
+            && store.GetAppLayout(imported.Id) == AppLayout.Cards, "导入保留应用顺序，使用默认布局");
+    }
+    ExecuteFixtureSql(directory, """
+        CREATE TRIGGER fail_move BEFORE UPDATE OF position ON apps WHEN NEW.id = 'z'
+        BEGIN SELECT RAISE(ABORT, '模拟移动失败'); END;
+        """);
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.TryResume() && store.GetAppLayout("a") == AppLayout.Compact
+            && store.GetAppLayout("b") == AppLayout.List, "重启后各工作台独立保留展示方式");
+        Require(store.GetApps("a").Select(a => a.Id).SequenceEqual(["z", "y", added])
+            && store.GetApps("b").Select(a => a.Id).SequenceEqual(["q", "x"]), "重启后应用顺序稳定");
+        Throws<SqliteException>(() => store.MoveApp("a", "z", 1));
+        Require(store.GetApps("a").Select(a => a.Id).SequenceEqual(["z", "y", added]), "应用排序写入中断时原子回滚");
     }
 }
 
@@ -268,17 +341,91 @@ void MoveTests(string directory)
             "移动失败时应用的所属工作台、名称、图标和地址均保持原状");
 
         store.UpdateApp(task.Id, target.Id, " 我的任务 ", icon, url + "/1");
-        task = task with { BoardId = target.Id, Name = "我的任务", Icon = icon, Url = url + "/1" };
-        Require(store.GetApps(source.Id).Count == 0 && store.GetApps(target.Id).SequenceEqual([task, report]),
-            "移动保留应用标识，并同时保存其他修改");
+        task = task with { BoardId = target.Id, ProfileBoardId = source.Id, Name = "我的任务", Icon = icon, Url = url + "/1" };
+        Require(store.GetApps(source.Id).Count == 0 && store.GetApps(target.Id).SequenceEqual([report, task]),
+            "移动至目标末尾，保留应用标识，并同时保存其他修改");
         store.DeleteBoard(source.Id);
+        task = task with { ProfileBoardId = null };
     }
     using (var store = new LocalStore(directory))
     {
-        Require(store.Login("测试", "Work&123", false) && store.GetApps(target.Id).SequenceEqual([task, report]),
+        Require(store.Login("测试", "Work&123", false) && store.GetApps(target.Id).SequenceEqual([report, task]),
             "删除原工作台、重启后，目标工作台保留应用和图片");
         store.UpdateApp(report.Id, report.Name, "disk", report.Url);
-        Require(store.GetApps(target.Id).Last() == report with { Icon = "disk" }, "恢复内置图标保留其余字段");
+        Require(store.GetApps(target.Id).First() == report with { Icon = "disk" }, "恢复内置图标保留其余字段");
+    }
+}
+
+void MoveLoginTests(string directory)
+{
+    const string url = "https://work.example.com/report";
+    const string same = "HTTPS://WORK.EXAMPLE.COM:443/detail#recent";
+    Require(LocalStore.SameOrigin(url, same) && LocalStore.SameOrigin("http://[::1]", "http://[::1]:80/"),
+        "同源判断忽略路径、域名大小写及默认端口");
+    foreach (string other in new[] { "http://work.example.com", "https://work.example.com:444",
+        "https://other.example.com", "https://work.example.com.example.org", "https://@work.example.com", "bad" })
+        Require(!LocalStore.SameOrigin(url, other) && !LocalStore.SameOrigin(other, url), "不同源或非法地址不能沿用登录");
+
+    Board a, b, c;
+    AppEntry app;
+    using (var store = new LocalStore(directory))
+    {
+        Throws<InvalidOperationException>(() => store.CountProfileUsers("none"));
+        store.Register("测试", "Work&123", true);
+        a = store.AddBoard("一");
+        b = store.AddBoard("二");
+        c = store.AddBoard("三");
+        app = store.AddApp(a.Id, "开发", "gitlab", url, OpenMode.Internal);
+        var own = store.AddApp(b.Id, "测试", "github", url);
+        Require(app.LoginBoardId == a.Id && store.CountProfileUsers(a.Id) == 0, "新增应用使用本工作台登录");
+        store.UpdateApp(app.Id, b.Id, app.Name, app.Icon, same, app.OpenMode, keepLogin: true);
+        Require(store.GetApp(app.Id) is { } moved && moved.BoardId == b.Id && moved.LoginBoardId == a.Id &&
+            store.CountProfileUsers(a.Id) == 1 && store.GetApp(own.Id) == own, "沿用原登录不改动目标工作台其他入口");
+        store.UpdateApp(app.Id, c.Id, app.Name, app.Icon, url);
+        store.SaveApp(app.Id, null, app.Name, app.Icon, url, OpenMode.External);
+        store.SetAppOpenMode(app.Id, OpenMode.Internal);
+        Require(store.FindApp(app.Id) == app with { BoardId = c.Id, ProfileBoardId = a.Id } &&
+            store.CountProfileUsers(a.Id) == 1 && store.CountProfileUsers(b.Id) == 0, "再次移动并切换打开方式保留最初的资料");
+        Throws<InvalidOperationException>(() =>
+            store.UpdateApp(app.Id, "missing", app.Name, "grid", url, app.OpenMode, keepLogin: false));
+        Require(store.GetApp(app.Id) == app with { BoardId = c.Id, ProfileBoardId = a.Id }, "移动失败保留原关联和图标");
+        store.UpdateApp(app.Id, a.Id, app.Name, app.Icon, url);
+        Require(store.GetApp(app.Id) == app && store.CountProfileUsers(a.Id) == 0, "移回原工作台清除多余关联");
+
+        store.UpdateApp(app.Id, b.Id, app.Name, app.Icon, url, app.OpenMode, keepLogin: false);
+        Require(store.GetApp(app.Id) == app with { BoardId = b.Id }, "选择目标登录不沿用旧资料");
+        store.UpdateApp(app.Id, c.Id, app.Name, app.Icon, url);
+        Require(store.GetApp(app.Id)?.LoginBoardId == b.Id, "再次移动沿用上一次选中的登录");
+        store.UpdateApp(app.Id, c.Id, app.Name, app.Icon, url, app.OpenMode, keepLogin: false);
+        Require(store.GetApp(app.Id) == app with { BoardId = c.Id }, "原地编辑可改用本工作台登录");
+
+        store.UpdateApp(app.Id, a.Id, app.Name, app.Icon, "https://other.example.com/report");
+        Require(store.GetApp(app.Id)?.ProfileBoardId == null, "同时换站和移动时清除关联");
+        store.UpdateApp(app.Id, c.Id, app.Name, app.Icon, "https://other.example.com/list");
+        store.UpdateApp(app.Id, app.Name, app.Icon, url);
+        Require(store.GetApp(app.Id) == app with { BoardId = c.Id }, "原地换站时清除关联");
+        store.UpdateApp(app.Id, a.Id, app.Name, app.Icon, url);
+
+        var file = Path.Combine(directory, "login.shiye");
+        store.ExportBoards(file, [a.Id]);
+        var json = File.ReadAllText(file);
+        Require(!json.Contains(c.Id) && !json.Contains("profileBoard", StringComparison.OrdinalIgnoreCase),
+            "导出不携带登录资料关联");
+        var imported = store.ImportBoards(store.ReadTransfer(file), false).Boards.Single();
+        Require(store.GetApps(imported.Id).Single().LoginBoardId == imported.Id, "导入应用使用新工作台登录");
+    }
+    using (var store = new LocalStore(directory))
+    {
+        Throws<InvalidOperationException>(() => store.UpdateApp(app.Id, b.Id, app.Name, app.Icon, url, app.OpenMode, false));
+        Require(store.TryResume() && store.GetApp(app.Id) == app with { ProfileBoardId = c.Id },
+            "重启后保留应用的本地登录关联");
+        store.DeleteBoard(c.Id);
+        Require(store.GetApp(app.Id) == app && store.CountProfileUsers(c.Id) == 0 &&
+            store.PendingProfileDeletions().Contains(c.Id), "删除来源工作台后保留入口并回退到所属工作台登录");
+        store.UpdateApp(app.Id, b.Id, app.Name, app.Icon, url);
+        store.DeleteBoard(b.Id);
+        Require(store.GetApp(app.Id) == null && store.CountProfileUsers(a.Id) == 0 &&
+            !store.PendingProfileDeletions().Contains(a.Id), "删除目标工作台不清理沿用的原登录资料");
     }
 }
 
@@ -354,7 +501,7 @@ void OpenModeTests(string directory)
         store.UpdateApp(app.Id, "新报表", "grid", url);
         store.UpdateApp(app.Id, other.Id, "新报表", "grid", url);
         store.SaveApp(app.Id, null, "新报表", "grid", url + "a");
-        app = app with { BoardId = other.Id, Name = "新报表", Icon = "grid", Url = url + "a", OpenMode = OpenMode.Internal };
+        app = app with { BoardId = other.Id, ProfileBoardId = original, Name = "新报表", Icon = "grid", Url = url + "a", OpenMode = OpenMode.Internal };
         Require(store.GetApp(app.Id) == app, "旧版编辑和跨工作台移动保留打开方式");
         store.UpdateApp(app.Id, app.Name, app.Icon, app.Url, OpenMode.External);
         Require(store.GetApp(app.Id)?.OpenMode == OpenMode.External, "编辑应用时可切换为外部浏览器");
@@ -364,6 +511,7 @@ void OpenModeTests(string directory)
         Throws<InvalidOperationException>(() => store.UpdateApp(app.Id, "missing", "无效", "box", url, OpenMode.External));
         Require(store.GetApps(other.Id).Single() == app, "修改失败时不改动打开方式和其他字段");
         store.DeleteBoard(original);
+        app = app with { ProfileBoardId = null };
         Require(store.GetApp(added.Id) == null && store.PendingProfileDeletions().SequenceEqual([original]),
             "删除工作台同步记录待清理标识");
     }
@@ -506,10 +654,10 @@ void HotkeyTests(string directory)
         store.MoveBoard(target.Id, 0);
         store.RenameBoard(target.Id, "财务");
         store.UpdateApp(first.Id, target.Id, "月度报表", "web", url + "report");
-        first = first with { BoardId = target.Id, Name = "月度报表", Icon = "web", Url = url + "report" };
+        first = first with { BoardId = target.Id, ProfileBoardId = source.Id, Name = "月度报表", Icon = "web", Url = url + "report" };
         Require(store.GetShortcutTargets().SequenceEqual([
-            new AppShortcutTarget(first.Id, first.Name, "财务"),
             new AppShortcutTarget(second.Id, second.Name, "财务"),
+            new AppShortcutTarget(first.Id, first.Name, "财务"),
             new AppShortcutTarget(spare.Id, spare.Name, source.Name)
         ]), "快捷键列表跟随工作台排序、重命名和应用移动");
         store.Logout();
