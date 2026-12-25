@@ -36,6 +36,20 @@ static partial class Program
         try
         {
             Show();
+            if (args is ["--network"])
+            {
+                CheckNetworkFailureMessages();
+                CheckProxySettings();
+                Console.WriteLine($"Network checks passed with {checks} assertions");
+                return 0;
+            }
+            if (args is ["--passwords"])
+            {
+                CheckWebsitePasswordSettings();
+                CheckWebViews();
+                Console.WriteLine($"Website password tests passed with {checks} assertions");
+                return 0;
+            }
             if (args is ["--apps"])
             {
                 CheckBrandIcons();
@@ -146,6 +160,9 @@ static partial class Program
             CheckWallpaperUi();
             CheckTransfers();
             CheckOpenModes();
+            CheckWebsitePasswordSettings();
+            CheckNetworkFailureMessages();
+            CheckProxySettings();
             CheckWebViews();
             Console.WriteLine($"Desktop smoke test passed with {checks} assertions");
             return 0;

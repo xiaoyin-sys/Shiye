@@ -47,9 +47,8 @@ public partial class MainWindow : Window
             if (!preview) TryRegister();
             if (!preview) hotkeys = new GlobalHotkeys(this, ShortcutTriggered);
             else hotkeys = PreviewHotkeys?.Invoke(ShortcutTriggered);
-            if (store.TryResume()) Dashboard();
+            if (store.TryResume()) { Dashboard(); CleanDeletedProfiles(); }
             else Account();
-            CleanDeletedProfiles();
             statusTimer.Start();
         };
         Closed += (_, _) =>
@@ -94,7 +93,7 @@ public partial class MainWindow : Window
     }
     void OnKeys(object sender, KeyEventArgs e)
     {
-        if (transferring) { e.Handled = true; return; }
+        if (transferring || clearingPasswords || switchingProxy) { e.Handled = true; return; }
         if (RecordShortcut(e)) return;
         if (Mouse.Captured is Button { Tag: Board or AppEntry } row)
         {
@@ -248,6 +247,7 @@ public partial class MainWindow : Window
                 password.Clear(); confirm?.Clear();
                 defaultAction = null;
                 Dashboard();
+                CleanDeletedProfiles();
             }
             catch (Exception ex) { Fail(error, Explain(ex)); }
             finally { panel.IsEnabled = true; submit.Content = caption; }

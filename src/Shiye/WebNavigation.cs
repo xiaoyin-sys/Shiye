@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using Shiye.Core;
 using static Shiye.Ui;
 
 namespace Shiye;
@@ -21,7 +22,12 @@ public partial class MainWindow
     Task<CoreWebView2Environment> EnvironmentForPages()
     {
         if (webEnvironment == null || webEnvironment.IsFaulted || webEnvironment.IsCanceled)
-            webEnvironment = CoreWebView2Environment.CreateAsync(userDataFolder: WebRoot);
+        {
+            var proxy = store.GetWebProxy();
+            var options = proxy.Mode == WebProxyMode.System ? null :
+                new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = proxy.BrowserArguments };
+            webEnvironment = CoreWebView2Environment.CreateAsync(userDataFolder: WebRoot, options: options);
+        }
         return webEnvironment;
     }
 
@@ -32,6 +38,63 @@ public partial class MainWindow
         options.ProfileName = "Shiye_" + id;
         return options;
     }
+
+    // This flag is shared by every view using the same profile. Apply it to
+    // loaded and background workspaces without navigating or reloading a page.
+    void SaveBrowserSettings(OpenMode mode, string browserKey, bool savePasswords)
+    {
+        var changed = new List<(CoreWebView2Profile Profile, bool Previous)>();
+        try
+        {
+            if (savePasswords != store.PasswordAutosaveEnabled)
+            {
+                var pages = tabs.Select(t => t.View?.CoreWebView2)
+                    .Concat(sessionHosts.Values.Select(host => host?.CoreWebView2));
+                foreach (var profile in pages.OfType<CoreWebView2>().Select(core => core.Profile)
+                    .DistinctBy(p => p.ProfileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    bool previous = profile.IsPasswordAutosaveEnabled;
+                    if (previous == savePasswords) continue;
+                    changed.Add((profile, previous));
+                    profile.IsPasswordAutosaveEnabled = savePasswords;
+                    if (profile.IsPasswordAutosaveEnabled != savePasswords)
+                        throw new InvalidOperationException("内置浏览器未能应用密码设置，请检查浏览器策略。");
+                }
+            }
+            store.SetOpenSettings(mode, browserKey, savePasswords);
+        }
+        catch
+        {
+            foreach (var (profile, previous) in changed)
+                try { profile.IsPasswordAutosaveEnabled = previous; }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+            throw;
+        }
+    }
+
+    // Use an empty controller for maintenance, including workspaces with no open tabs.
+    // Never fall back to the default profile if the requested profile cannot be opened.
+    async Task WithWebProfile(string id, Func<CoreWebView2Profile, Task> action)
+    {
+        if (!Directory.Exists(WebRoot) && webEnvironment == null) return;
+        var env = await EnvironmentForPages();
+        if (closing) return;
+        var options = ProfileOptions(env, id);
+        var controller = await env.CreateCoreWebView2CompositionControllerAsync(new WindowInteropHelper(this).Handle, options);
+        try
+        {
+            if (closing) return;
+            controller.IsVisible = false;
+            var profile = controller.CoreWebView2.Profile;
+            if (!string.Equals(profile.ProfileName, options.ProfileName, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("工作台资料不匹配。");
+            await action(profile);
+        }
+        finally { CloseSessionHost(controller); }
+    }
+
+    Task ClearWebsitePasswords(string id) => WithWebProfile(id, profile =>
+        profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.PasswordAutosave));
 
     // Closing the final tab of a profile can discard its session-only cookies,
     // even while another workspace is open. Keep a blank, invisible controller
@@ -90,25 +153,11 @@ public partial class MainWindow
         // The supported API also handles locked files and deferred disk cleanup.
         try
         {
-            if (Directory.Exists(WebRoot) || webEnvironment != null)
+            await WithWebProfile(id, profile =>
             {
-                var env = await EnvironmentForPages();
-                if (closing) return;
-                var options = ProfileOptions(env, id);
-                var controller = await env.CreateCoreWebView2CompositionControllerAsync(new WindowInteropHelper(this).Handle, options);
-                try
-                {
-                    controller.IsVisible = false;
-                    var profile = controller.CoreWebView2.Profile;
-                    if (!string.Equals(profile.ProfileName, options.ProfileName, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("工作台资料不匹配。");
-                    profile.Delete();
-                }
-                finally
-                {
-                    try { controller.Close(); } catch (InvalidOperationException) { /* Profile.Delete closed it. */ }
-                }
-            }
+                profile.Delete();
+                return Task.CompletedTask;
+            });
             if (!closing) store.MarkProfileDeleted(id);
         }
         catch (Exception ex)
@@ -130,6 +179,7 @@ public partial class MainWindow
         tab.Loading = true;
         tab.Failed = false;
         tab.CanRetryNavigation = false;
+        tab.FailedUri = null;
         DetachView(tab);
         var loading = Text("正在打开网页…", 14, Muted).Place(tab.Host);
         loading.HorizontalAlignment = HorizontalAlignment.Center;
@@ -150,11 +200,13 @@ public partial class MainWindow
             _ = KeepBrowserSession(env, tab.App.LoginBoardId);
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
-            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsPasswordAutosaveEnabled = store.PasswordAutosaveEnabled;
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsBuiltInErrorPageEnabled = false;
             core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
             ulong currentNavigation = 0;
+            Uri? requestedPage = null;
+            CoreWebView2WebErrorStatus? certificateError = null;
             core.NavigationStarting += (_, args) =>
             {
                 if (!Current() || !AllowedPage(args.Uri))
@@ -164,9 +216,19 @@ public partial class MainWindow
                     return;
                 }
                 currentNavigation = args.NavigationId;
+                requestedPage = new Uri(args.Uri);
+                certificateError = null;
                 tab.Loading = true;
                 if (tab.Failed) ClearWebError(tab);
                 RefreshNavigation(tab);
+            };
+            // A rejected certificate can surface as a generic aborted request.
+            // Keep the exact reason for the main navigation only, never for an embedded resource.
+            core.ServerCertificateErrorDetected += (_, args) =>
+            {
+                args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+                if (Current() && tab.Loading && Uri.TryCreate(args.RequestUri, UriKind.Absolute, out var uri)
+                    && uri.Equals(requestedPage)) certificateError = args.ErrorStatus;
             };
             core.SourceChanged += (_, _) => { if (Current()) RefreshNavigation(tab); };
             core.HistoryChanged += (_, _) => { if (Current()) RefreshNavigation(tab); };
@@ -176,9 +238,14 @@ public partial class MainWindow
                 tab.Loading = false;
                 tab.Host.Children.Remove(loading);
                 // A 401 or 403 may be the site's login page or access request form.
-                if (!args.IsSuccess && args.HttpStatusCode == 0 &&
-                    args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    PageFailure(tab, "无法打开网页", "请检查网络、公司内网连接或网站地址，稍后再试。", retryNavigation: true);
+                var failure = args.HttpStatusCode == 407 ? CoreWebView2WebErrorStatus.ValidProxyAuthenticationRequired :
+                    args.IsSuccess || args.HttpStatusCode != 0 ? null : certificateError ??
+                    (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled ? null : args.WebErrorStatus);
+                if (failure != null)
+                {
+                    tab.FailedUri = requestedPage;
+                    ShowNetworkFailure(tab, failure.Value);
+                }
                 RefreshNavigation(tab);
             };
             core.DocumentTitleChanged += (_, _) =>
@@ -220,7 +287,9 @@ public partial class MainWindow
             if (closing || tab.Closed) return;
             Debug.WriteLine(ex);
             if (preview) Console.Error.WriteLine(ex);
-            if (ex is WebView2RuntimeNotFoundException)
+            if (ex is InvalidDataException)
+                PageFailure(tab, "请检查网络代理", "代理配置无效，请重新选择连接方式。", networkError: CoreWebView2WebErrorStatus.Unknown);
+            else if (ex is WebView2RuntimeNotFoundException)
                 PageFailure(tab, "需要安装 WebView2 运行时", "请从微软官网安装运行时，或使用外部浏览器访问。", true);
             else
                 PageFailure(tab, "无法启动内置浏览器", "请检查 WebView2 运行时和本机数据目录权限，或使用外部浏览器访问。", true);
@@ -251,6 +320,7 @@ public partial class MainWindow
     {
         tab.Failed = false;
         tab.CanRetryNavigation = false;
+        tab.FailedUri = null;
         foreach (var child in tab.Host.Children.OfType<Border>().ToList()) tab.Host.Children.Remove(child);
         if (tab.View != null) tab.View.Visibility = Visibility.Visible;
     }
@@ -260,13 +330,22 @@ public partial class MainWindow
         if (tab.Closed) return;
         if (tab.CanRetryNavigation && tab.View != null)
         {
-            try { tab.View.CoreWebView2.Reload(); return; }
+            try
+            {
+                var core = tab.View.CoreWebView2;
+                // A TLS rejection can leave Source at about:blank or at the previous page.
+                if (tab.FailedUri is { Scheme: "http" or "https" } failed && failed.AbsoluteUri != core.Source)
+                    core.Navigate(failed.AbsoluteUri);
+                else core.Reload();
+                return;
+            }
             catch (Exception ex) { Debug.WriteLine(ex); }
         }
         _ = InitializePage(tab);
     }
 
-    void PageFailure(WebTab tab, string title, string detail, bool runtime = false, bool retryNavigation = false)
+    void PageFailure(WebTab tab, string title, string detail, bool runtime = false, bool retryNavigation = false,
+        CoreWebView2WebErrorStatus? networkError = null)
     {
         if (tab.Closed) return;
         tab.Failed = true;
@@ -284,8 +363,16 @@ public partial class MainWindow
         overlay.Place(tab.Host);
         Text(title, 22, Ink, true).Place(box);
         Paragraph(detail, 14).Place(box, 12);
+        if (networkError != null)
+            Text($"{CurrentProxyDescription()}   ·   {networkError}", 12, Subtle).Place(box, 10);
         var actions = Row().Place(box, 20);
         Ui.Button("重试", () => RetryPage(tab), "Primary").Place(actions);
+        if (networkError != null)
+        {
+            Ui.Button("网络代理", () => ProxySettings(tab), "Outline").Gap(10).Place(actions);
+            Ui.Button("用 " + BrowserName(store.Browser) + " 打开", () => _ = OpenExternal(tab.App), "Outline")
+                .Gap(10).Place(actions).ToolTip = "仅本次用外部浏览器打开应用入口";
+        }
         if (runtime)
         {
             Ui.Button("获取 WebView2", () =>

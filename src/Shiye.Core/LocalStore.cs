@@ -103,7 +103,17 @@ public sealed partial class LocalStore : IDisposable
                     session_hash BLOB,
                     browser TEXT NOT NULL DEFAULT 'chrome' CHECK (browser IN ('chrome', 'edge')),
                     last_board_id TEXT REFERENCES boards(id) ON DELETE SET NULL,
-                    default_open_mode {DefaultModeColumn}
+                    default_open_mode {DefaultModeColumn},
+                    password_autosave {PasswordAutosaveColumn}
+                );
+                -- Browser routing belongs to this installation, never to a transferred board.
+                CREATE TABLE IF NOT EXISTS web_proxy (
+                    account_id INTEGER PRIMARY KEY CHECK (account_id = 1) REFERENCES account(id) ON DELETE CASCADE,
+                    mode TEXT NOT NULL CHECK (mode IN ('system','direct','http','https','socks5')),
+                    host TEXT NOT NULL,
+                    port INTEGER NOT NULL,
+                    CHECK (CASE WHEN mode IN ('system','direct') THEN host = '' AND port = 0
+                                ELSE length(host) BETWEEN 1 AND 253 AND port BETWEEN 1 AND 65535 END)
                 );
                 -- Keep the shared, local-only wallpaper out of routine account and transfer queries.
                 CREATE TABLE IF NOT EXISTS wallpaper (
@@ -128,6 +138,7 @@ public sealed partial class LocalStore : IDisposable
                 """);
             order.ExecuteNonQuery();
             EnsureColumn("account", "default_open_mode", DefaultModeColumn);
+            EnsureColumn("account", "password_autosave", PasswordAutosaveColumn);
             transaction.Commit();
         }
         catch
@@ -145,6 +156,8 @@ public sealed partial class LocalStore : IDisposable
         "TEXT NOT NULL DEFAULT 'cards' CHECK (app_layout IN ('cards', 'compact', 'list'))";
     private const string DefaultModeColumn =
         "TEXT NOT NULL DEFAULT 'internal' CHECK (default_open_mode IN ('internal', 'external'))";
+    private const string PasswordAutosaveColumn =
+        "INTEGER NOT NULL DEFAULT 0 CHECK (password_autosave IN (0, 1))";
 
     // Called only with schema constants. Keep all upgrades in the opening transaction.
     private void EnsureColumn(string table, string column, string definition)
@@ -173,9 +186,18 @@ public sealed partial class LocalStore : IDisposable
         set => Change("UPDATE account SET default_open_mode = $mode", ("$mode", ModeValue(value, allowInherit: false)));
     }
 
+    // Only the opt-in flag is stored here. Website passwords belong to WebView2 profiles.
+    public bool PasswordAutosaveEnabled =>
+        ReadRows("SELECT password_autosave FROM account", row => row.GetInt64(0) == 1).Single();
+
     public void SetOpenSettings(OpenMode mode, string browser) =>
         Change("UPDATE account SET default_open_mode = $mode, browser = $browser",
             ("$mode", ModeValue(mode, allowInherit: false)), ("$browser", CheckBrowser(browser)));
+
+    public void SetOpenSettings(OpenMode mode, string browser, bool passwordAutosaveEnabled) =>
+        Change("UPDATE account SET default_open_mode = $mode, browser = $browser, password_autosave = $autosave",
+            ("$mode", ModeValue(mode, allowInherit: false)), ("$browser", CheckBrowser(browser)),
+            ("$autosave", passwordAutosaveEnabled));
 
     private static string ModeValue(OpenMode mode, bool allowInherit = true) => mode switch
     {

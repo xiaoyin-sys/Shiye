@@ -64,6 +64,7 @@ public partial class MainWindow
         Setting("\xEB9F", "背景设置", WallpaperSettings);
         Setting("\xE8B7", "导入与导出", TransferDialog);
         Setting("\xE765", "快捷键设置", () => ShortcutSettings());
+        Setting("\xE774", "网络代理", () => ProxySettings());
         Setting("\xE713", "浏览器设置", () => Settings());
         var info = Columns(26, -1).Gap(12, 4, 6, 18).Place(footer);
         var dot = Box(null, "#C4CAD8", 5).Cell(info, 0);

@@ -69,7 +69,7 @@ public partial class MainWindow
             }
             var source = window.boardNames.GetValueOrDefault(app.LoginBoardId);
             note.Text = !sameSite ? "网址的协议、主机或端口已更改，将使用所属工作台的登录状态。" :
-                different && Keep ? $"此应用内打开的网页沿用「{source}」的登录状态，退出网站也会同步生效。" :
+                different && Keep ? $"此应用沿用「{source}」的登录状态和已保存的网站密码，退出网站也会同步生效。" :
                 $"此应用将使用「{target.Name}」的登录状态，未登录时需要登录。";
             int count = window.tabs.Count(t => t.App.Id == app.Id);
             bool reset = app.ProfileBoardId != null && (!Keep || !sameSite);

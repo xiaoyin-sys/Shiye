@@ -14,6 +14,8 @@ try
     MoveTests(Path.Combine(temp.FullName, "应用移动和本地图标"));
     MoveLoginTests(Path.Combine(temp.FullName, "移动时选择网页登录"));
     OpenModeTests(Path.Combine(temp.FullName, "打开方式与工作台清理"));
+    PasswordPreferenceTests(Path.Combine(temp.FullName, "网站密码保存偏好"));
+    WebProxyTests(Path.Combine(temp.FullName, "内置浏览器代理"));
     WallpaperTests(Path.Combine(temp.FullName, "背景设置"));
     HotkeyTests(Path.Combine(temp.FullName, "快捷键"));
     TagChecks.Run(Path.Combine(temp.FullName, "标签"), Require);
@@ -475,6 +477,8 @@ void OpenModeTests(string directory)
         Require(store.Login("测试", "Work&123", true) && store.DefaultOpenMode == OpenMode.Internal
             && store.Browser == "edge" && store.LastBoardId == original && store.GetBoards().Single().TagText == "重要",
             "旧账号升级默认内置，保留浏览器、选中工作台和标签");
+        Require(!store.PasswordAutosaveEnabled, "旧账号升级不会自动开启网站密码保存");
+        Require(store.GetWebProxy() == new WebProxySettings(), "旧账号升级后默认跟随系统代理");
         app = new AppEntry("app", original, "报表", "chart", url);
         Require(store.GetApp("app") == app && app.OpenMode == OpenMode.Inherit, "旧应用默认跟随全局");
         Require(store.GetWallpaper() == new Wallpaper("plain"), "旧版升级保留纯色背景");
@@ -545,6 +549,131 @@ void OpenModeTests(string directory)
         Throws<InvalidOperationException>(() => store.DeleteBoard(other.Id));
         Require(store.GetBoards().Single() == other && store.GetApp(app.Id) == app,
             "写入清理任务失败时工作台和应用一起回滚");
+    }
+}
+
+void PasswordPreferenceTests(string directory)
+{
+    string export = Path.Combine(directory, "apps.shiye");
+    using (var store = new LocalStore(directory))
+    {
+        store.Register("测试", "Work&123", true);
+        Require(!store.PasswordAutosaveEnabled, "新账号默认关闭网站密码保存");
+        var board = store.AddBoard("研发");
+        store.AddApp(board.Id, "文档", "doc", "https://docs.example.com");
+        store.ExportBoards(export, [board.Id]);
+        var before = File.ReadAllBytes(export);
+        store.SetOpenSettings(OpenMode.External, "edge", passwordAutosaveEnabled: true);
+        Throws<ArgumentException>(() => store.SetOpenSettings(OpenMode.Inherit, "chrome", false));
+        Throws<ArgumentException>(() => store.SetOpenSettings(OpenMode.Internal, "invalid", false));
+        Require(store.PasswordAutosaveEnabled && store.DefaultOpenMode == OpenMode.External && store.Browser == "edge",
+            "验证失败时三个浏览器选项均保持不变");
+        store.ExportBoards(export, [board.Id]);
+        Require(before.SequenceEqual(File.ReadAllBytes(export)), "导出内容不随网站密码保存偏好改变");
+        store.SetOpenSettings(OpenMode.Internal, "chrome");
+        store.Browser = "edge";
+        store.DefaultOpenMode = OpenMode.External;
+        Require(store.PasswordAutosaveEnabled, "调整打开方式或浏览器不重置网站密码保存偏好");
+    }
+    using (var store = new LocalStore(directory))
+    {
+        Throws<InvalidOperationException>(() => _ = store.PasswordAutosaveEnabled);
+        Throws<InvalidOperationException>(() => store.SetOpenSettings(OpenMode.Internal, "chrome", false));
+        Require(store.TryResume() && store.PasswordAutosaveEnabled, "重启后恢复网站密码保存偏好");
+        store.ImportBoards(store.ReadTransfer(export), false);
+        Require(store.PasswordAutosaveEnabled, "导入工作台不会重置已启用的密码保存");
+        store.SetOpenSettings(OpenMode.Internal, "chrome", false);
+    }
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.TryResume() && !store.PasswordAutosaveEnabled && store.Browser == "chrome" &&
+            store.DefaultOpenMode == OpenMode.Internal, "关闭网站密码保存与其他浏览器选项一起持久化");
+        store.ImportBoards(store.ReadTransfer(export), false);
+        Require(!store.PasswordAutosaveEnabled, "导入工作台不会开启网站密码保存");
+    }
+}
+
+void WebProxyTests(string directory)
+{
+    var system = new WebProxySettings();
+    var direct = new WebProxySettings(WebProxyMode.Direct);
+    var manual = new WebProxySettings(WebProxyMode.Http, "Proxy-A.Example", 8080);
+    Require(system.BrowserArguments == "" && direct.BrowserArguments == "--no-proxy-server"
+        && (manual with { Mode = WebProxyMode.System }).Normalize() == system
+        && (manual with { Mode = WebProxyMode.Direct }).Normalize() == direct,
+        "系统代理和直连不保留手动地址");
+    Require(manual.BrowserArguments == "--proxy-server=http://proxy-a.example:8080" &&
+        new WebProxySettings(WebProxyMode.Https, "例子.测试", 65535).BrowserArguments ==
+            "--proxy-server=https://xn--fsqu00a.xn--0zwm56d:65535", "代理主机名规范化，支持国际化域名");
+    Require(new WebProxySettings(WebProxyMode.Socks5, "192.0.2.1", 1).BrowserArguments ==
+            "--proxy-server=socks5://192.0.2.1:1" &&
+        new WebProxySettings(WebProxyMode.Http, "localhost", 9876).BrowserArguments == "--proxy-server=http://localhost:9876",
+        "支持 IPv4 地址和本地名称");
+    var ipv6 = new WebProxySettings(WebProxyMode.Socks5, "[2001:DB8:0::1]", 1080);
+    Require(ipv6.Normalize().Host == "2001:db8::1" && ipv6.Normalize().Normalize() == ipv6.Normalize()
+        && ipv6.BrowserArguments == "--proxy-server=socks5://[2001:db8::1]:1080"
+        && (ipv6 with { Host = "::1" }).BrowserArguments == "--proxy-server=socks5://[::1]:1080",
+        "IPv6 地址只在生成参数时添加方括号");
+    foreach (string host in new[] {
+        "", null!, " bad", "bad ", "proxy name", "a　b", "host\0suffix", "host\n--test", "host\t--test",
+        "https://proxy.example", "a@example", "user:pwd@example", "proxy.example:8080", "localhost/path",
+        "host\\path", "host#fragment", "host?x", "a,b", "host;direct://", "host=example", "a\"--test",
+        "proxy%20name", "name_1", "proxy..example", "-example", "a-.test", ".", "a\u200bb", "a／b",
+        "192.0.2.999", "127.1", "123", "0x7f000001", "0177.0.0.1", "[192.0.2.1]", "[::1]:8080",
+        "[::1", "::1]", "::1%1", "[::1%25name]", "2001:::aa", new string('a', 64), new string('a', 254)
+    })
+        Throws<ArgumentException>(() => _ = (manual with { Host = host }).BrowserArguments);
+    foreach (int port in new[] { -1, 0, 65536, int.MaxValue })
+        Throws<ArgumentException>(() => _ = (manual with { Port = port }).BrowserArguments);
+    Throws<ArgumentException>(() => _ = (manual with { Mode = (WebProxyMode)77 }).BrowserArguments);
+
+    string export = Path.Combine(directory, "web.shiye");
+    using (var store = new LocalStore(directory))
+    {
+        Throws<InvalidOperationException>(() => store.GetWebProxy());
+        Throws<InvalidOperationException>(() => store.SetWebProxy(manual));
+        store.Register("测试", "Work&123", true);
+        Require(store.GetWebProxy() == system, "全新账号使用系统代理");
+        var board = store.AddBoard("研发");
+        store.ExportBoards(export, [board.Id]);
+        var before = File.ReadAllBytes(export);
+        store.SetWebProxy(manual);
+        store.SetOpenSettings(OpenMode.External, "edge", true);
+        Throws<ArgumentException>(() => store.SetWebProxy(manual with { Host = "not a host" }));
+        Throws<ArgumentException>(() => store.SetWebProxy(manual with { Port = 0 }));
+        Throws<ArgumentException>(() => store.SetWebProxy(null!));
+        Require(store.GetWebProxy() == manual.Normalize(), "修改打开方式和无效代理不会覆盖已保存的代理");
+        store.ExportBoards(export, [board.Id]);
+        Require(before.SequenceEqual(File.ReadAllBytes(export)), "导出不包含代理设置");
+        store.SetWebProxy(ipv6);
+        store.ImportBoards(store.ReadTransfer(export), false);
+        Require(store.GetWebProxy() == ipv6.Normalize() && store.DefaultOpenMode == OpenMode.External &&
+            store.Browser == "edge" && store.PasswordAutosaveEnabled, "代理与打开方式、密码保存及工作台导入互不影响");
+    }
+    using (var store = new LocalStore(directory))
+    {
+        Require(store.TryResume() && store.GetWebProxy() == ipv6.Normalize(), "重启后恢复代理");
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(directory, "shiye.db"), Pooling = false
+        }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA ignore_check_constraints=ON";
+        cmd.ExecuteNonQuery();
+        foreach (string bad in new[] { "mode='unknown'", "mode='system'", "host='host --test'", "port=4294967297", "port=1.5" })
+        {
+            cmd.CommandText = "UPDATE web_proxy SET " + bad;
+            cmd.ExecuteNonQuery();
+            Throws<InvalidDataException>(() => store.GetWebProxy());
+            store.SetWebProxy(ipv6);
+        }
+        store.SetWebProxy(direct);
+        Require(store.GetWebProxy() == direct, "支持切换为直连");
+        store.SetWebProxy(system);
+        Require(store.GetWebProxy() == system, "可还原系统代理");
+        store.Logout();
+        Throws<InvalidOperationException>(() => store.SetWebProxy(manual));
     }
 }
 

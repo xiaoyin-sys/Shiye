@@ -118,7 +118,7 @@ public partial class MainWindow
         int pages = PagesAffectedByDeletion(deleting.Id).Count();
         int elsewhere = pages - WebTabCount(deleting.Id);
         string impact = count == 0 ? "该工作台中没有应用。" : $"将删除 {count} 个应用入口。";
-        impact += $"\n将关闭 {pages} 个拾页内的标签页，清除此工作台的网站登录状态和缓存。";
+        impact += $"\n将关闭 {pages} 个拾页内的标签页，清除此工作台的网站登录状态、已保存的网站密码和缓存。";
         if (elsewhere > 0) impact += $"其中 {elsewhere} 个标签页位于其他工作台。";
         if (linked > 0) impact += $"\n其他工作台中有 {linked} 个应用沿用这里的登录状态。删除后它们将改用各自工作台的登录状态。";
         if (pages > 0) impact += "请先保存未完成的内容。";
@@ -385,6 +385,7 @@ public partial class MainWindow
         var mode = store.DefaultOpenMode;
         bool expanded = issue != null;
         string selected = store.Browser;
+        var savePasswords = WebsitePasswordSettings();
         var extra = Columns(-1, 0).Place(Form, 12);
         var summary = Text("", 13, Muted).Cell(extra, 0);
         var configure = new Button { Height = 34, FontSize = 13, Foreground = Paint(Accent) }.Cell(extra, 1);
@@ -488,10 +489,14 @@ public partial class MainWindow
             {
                 if (mode == OpenMode.External && !browser.IsInstalled(selected) && !browser.IsConnected(selected))
                     throw new InvalidOperationException("未找到所选浏览器，请先安装。");
-                store.SetOpenSettings(mode, selected);
+                bool changed = store.PasswordAutosaveEnabled != (savePasswords.IsChecked == true);
+                SaveBrowserSettings(mode, selected, savePasswords.IsChecked == true);
                 var existing = board?.Id;
                 Dashboard(existing);
-                Toast(mode == OpenMode.Internal ? "默认在拾页内打开应用" : "默认使用 " + BrowserName(selected) + " 打开应用");
+                if (changed)
+                    Toast(savePasswords.IsChecked == true ? "已允许保存网站密码，登录时请按提示选择保存。" :
+                        "已停止保存新密码，已保存的密码仍可自动填充。");
+                else Toast(mode == OpenMode.Internal ? "默认在拾页内打开应用" : "默认使用 " + BrowserName(selected) + " 打开应用");
             }
             catch (Exception e) { Fail(error, Explain(e)); }
         });

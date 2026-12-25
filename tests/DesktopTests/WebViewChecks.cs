@@ -72,11 +72,27 @@ static partial class Program
             if (win.ActiveWebView != null) Click("工作台首页");
             Wait(() => win.ActiveWebView == null && Find<Button>("新增应用") != null);
         }
+        static void SavePasswordPreference(bool enabled)
+        {
+            Home();
+            Click("浏览器设置");
+            var box = Find<CheckBox>("允许保存网站密码")!;
+            Check(box.IsChecked == store.PasswordAutosaveEnabled);
+            box.IsChecked = enabled;
+            Click("保存设置");
+            Check(store.PasswordAutosaveEnabled == enabled);
+        }
+        static void VerifyPreference(CoreWebView2 core, bool enabled)
+        {
+            Check(core.Settings.IsPasswordAutosaveEnabled == enabled && core.Profile.IsPasswordAutosaveEnabled == enabled);
+            Check(!core.Settings.IsGeneralAutofillEnabled && !core.Settings.IsWebMessageEnabled && !core.Settings.AreHostObjectsAllowed);
+        }
 
         try
         {
             Click("打开 费用报销");
             var draft = Page("费用报销");
+            VerifyPreference(draft, false);
             var originalTab = win.ActiveWebView;
             Verify(draft, """
                 document.cookie = 'demo=office; Path=/; SameSite=Lax';
@@ -89,9 +105,12 @@ static partial class Program
                 location.pathname === '/report/2026-038' &&
                 document.querySelector('#memo').value === '上海项目现场验收，往返交通及住宿'
                 """;
-            Home();
+            SavePasswordPreference(true);
+            VerifyPreference(draft, true);
+            Verify(draft, hasDraft);
             Click("打开 审批中心");
             var inbox = Page("审批中心");
+            VerifyPreference(inbox, true);
             Verify(inbox, "document.cookie.includes('demo=office') && localStorage.team === 'office'");
             inbox.Navigate(site.Origin + "/permission");
             Page("申请权限");
@@ -122,6 +141,7 @@ static partial class Program
             Finish(draft.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
                 """{"expression":"document.querySelector('#invoice').click()","userGesture":true}"""));
             var popup = Page("票据明细");
+            VerifyPreference(popup, true);
             Check(win.WebTabCount(office.Id) == 3);
             Verify(popup, "document.cookie.includes('demo=office')");
             Wait(() => Find<Button>("关闭标签 票据明细") != null);
@@ -132,9 +152,19 @@ static partial class Program
             Click(sandbox.Name);
             Click("打开 审批测试");
             var other = Page("审批中心");
+            VerifyPreference(other, true);
+            Check(other.Profile.ProfileName != draft.Profile.ProfileName);
             Verify(other, "document.cookie === '' && localStorage.getItem('team') === null");
             Verify(other, "document.cookie='demo=sandbox; Path=/; SameSite=Lax'; document.cookie.includes('demo=sandbox')");
             Check(win.WebTabCount(sandbox.Id) == 1);
+            SavePasswordPreference(false);
+            VerifyPreference(other, false);
+            VerifyPreference(draft, false);
+            VerifyPreference(inbox, false);
+            SavePasswordPreference(true);
+            VerifyPreference(other, true);
+            VerifyPreference(draft, true);
+            Check(win.WebTabCount(sandbox.Id) == 1 && win.WebTabCount(office.Id) == 2);
             Click("隐藏到系统托盘");
             Check(!win.IsVisible);
             keys.Fire(report.Id);
@@ -168,12 +198,29 @@ static partial class Program
             keys.Fire(report.Id);
             Wait(() => store.LastBoardId == sandbox.Id);
             var moved = Page("费用报销");
+            VerifyPreference(moved, true);
+            Check(moved.Profile.ProfileName == inbox.Profile.ProfileName && moved.Profile.ProfileName != other.Profile.ProfileName);
             Check(win.ActiveWebView != originalTab && win.WebTabCount(sandbox.Id) == 2);
             Verify(moved, "document.querySelector('#memo').value === '' && document.cookie.includes('demo=office') && localStorage.team==='office'");
             Verify(other, "document.cookie.includes('demo=sandbox') && localStorage.getItem('team') === null");
             Wait(() => !((FrameworkElement)win.FindName("Notice")).IsVisible, 5500);
             Snap("login-source");
             Home();
+            // The real WebView2 clear call is scoped to the selected profile only.
+            // The temporary site's cookies, local storage and open tabs must survive it.
+            Click("浏览器设置"); Click("清除已保存的密码");
+            var selected = Find<ComboBox>("密码所属工作台")!;
+            Check(Equals(selected.SelectedValue, sandbox.Id));
+            selected.SelectedValue = office.Id;
+            Flush();
+            Check(All<TextBlock>().Any(t => t.Text.Contains("1 个应用沿用")));
+            Click("确认清除");
+            Wait(() => All<TextBlock>().Any(t => t.Text.Contains("已清除「日常办公」")), 20_000);
+            Click("取消");
+            VerifyPreference(moved, true);
+            Verify(moved, "document.cookie.includes('demo=office') && localStorage.team==='office'");
+            Verify(other, "document.cookie.includes('demo=sandbox') && localStorage.getItem('team') === null");
+            Check(win.WebTabCount(sandbox.Id) == 2 && win.WebTabCount(office.Id) == 1);
             Click("编辑 费用报销");
             Find<ComboBox>("所属工作台")!.SelectedValue = office.Id;
             Flush();

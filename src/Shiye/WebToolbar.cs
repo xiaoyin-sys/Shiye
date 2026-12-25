@@ -73,6 +73,7 @@ public partial class MainWindow
                 }
                 catch (InvalidOperationException) { return; }
             }
+            if (tab.Failed && tab.FailedUri != null) source = tab.FailedUri.AbsoluteUri;
             bool valid = Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
             host.Text = valid ? uri!.GetLeftPart(UriPartial.Authority) : "新页面";
             host.ToolTip = host.Text;

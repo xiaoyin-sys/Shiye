@@ -21,6 +21,7 @@ public partial class MainWindow
         public bool Loading = true;
         public bool Failed;
         public bool CanRetryNavigation;
+        public Uri? FailedUri;
         public bool Closed;
     }
 
